@@ -31,6 +31,8 @@
 //System Real Time Messages (does not cancel running status)
 
 //******************************************************************** */
+typedef uint8_t MidiByte_t;
+
 typedef struct {
   MidiByte_t event;
   MidiByte_t velocity;
@@ -45,17 +47,10 @@ typedef struct{
 
 extern MidiRingBuffer_t g_midi_rb;
 
-typedef uint32_t WavetableMode_t;
-
-typedef uint8_t MidiByte_t;
-
-extern MidiRingBuffer_t g_midi_rb;
-extern MidiFSMState_t g_midi_fsm;
-extern WavetableMode_t wtable_mode;
-extern uint8_t cycle_wtable_matrix;
 extern MidiNote_t g_midi_note; //full MIDI note currently being built
 extern MidiByte_t g_midi_running_status; //current status byte for midi
 
+extern volatile bool g_kill_all_voices_flag;
 
 #ifdef DONNER_N_25
 typedef enum {
@@ -72,9 +67,11 @@ extern MidiFSMState_t g_midi_fsm;
 MidiNote_t dq_midi_rb(MidiRingBuffer_t *rb);
 int eq_midi_rb(MidiRingBuffer_t *rb, MidiNote_t new_note);
 
-void init_midi(void);
+void init_MIDI(void);
 void midi_uart_init(void);
 void ISR_midi(void);
-
+void report_midi_overflow();
+void midi_fsm(uint8_t byte);
+void kill_all_voices();
 
 #endif

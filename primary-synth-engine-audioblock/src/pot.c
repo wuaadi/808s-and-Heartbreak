@@ -1,28 +1,45 @@
-#include "pot.h"
-#include "gpio.h"
 #include "hardware/adc.h"
 #include "hardware/gpio.h"
 #include "hardware/pio.h"
 #include "hardware/uart.h"
 
-
+#include "pot.h"
+#include "midi.h"
+#include "gpio.h"
+#include "voices.h"
+#include "wavetable.h"
 
 //************************************************************* */
-//fx declarations
-
-void init_POT();
-static uint8_t pot_to_increment(uint16_t reading);
-static bool button_timer_cb(repeating_timer_t *rt);
-EnvParams_t pot_decode(uint16_t a, uint16_t d, uint16_t s, uint16_t r);
-void pot_adc_init(void);
-bool debounce_wavetable();
-void cycle_wavetable();
-
+volatile EnvParams_t g_env_params;
+WavetableMode_t wtable_mode;
+uint8_t cycle_wtable_matrix;
+const uint16_t *const wavetables[WTABLE_MODE_COUNT] = {
+    [PLAIN_SINE]    = PLAIN_sin,
+    [PLAIN_SAW]     = PLAIN_saw,
+    [PLAIN_TRI]     = PLAIN_tri,
+    [PLAIN_SQU]     = PLAIN_squ,
+    [AKWF_BW_SIN]   = AKWF_sin_0001,
+    [AKWF_BW_SAW]   = AKWF_saw_0001,
+    [AKWF_BW_TRI]   = AKWF_tri_0001,
+    [AKWF_BW_SQU]   = AKWF_squ_0001,
+    [AKWF_LINEAR]   = AKWF_linear_0001,
+    [AKWF_PIANO]    = AKWF_piano_0001,
+    [AKWF_VIOLIN]   = AKWF_violin_0001,
+    [AKWF_THEREMIN] = AKWF_theremin_0001,
+    [AKWF_OBOE]     = AKWF_oboe_0001,
+    [AKWF_OVERTONE] = AKWF_overtone_0001,
+    [AKWF_HVOICE]   = AKWF_hvoice_0001,
+    [AKWF_EBASS]    = AKWF_ebass_0001,
+};
 //************************************************************* */
 //isr 
 void ISR_pot(void) { //COMPLETE
     //TIMER ISR ACK
     hw_clear_bits(&timer0_hw->intr, 1u << ALARM_NUM);
+    //set delay
+    uint64_t target = timer0_hw->timerawl + POT_PERIOD_US;
+    //arm it
+    timer0_hw->alarm[ALARM_NUM] = (uint32_t) target;
 
     //handle button
     cycle_wavetable();
@@ -77,9 +94,14 @@ void init_POT() { //COMPLETE
     uint64_t target = timer0_hw->timerawl + POT_PERIOD_US;
     //arm it
     timer0_hw->alarm[ALARM_NUM] = (uint32_t) target;
+    //initialize g_env_params
+    g_env_params.a_inc = 1;
+    g_env_params.d_inc = 1;
+    g_env_params.s_level = 1;
+    g_env_params.r_inc = 1;
 } //init_POT
 
-static uint8_t pot_to_increment(uint16_t reading) { //INCOMPLETE
+uint8_t pot_to_increment(uint16_t reading) { //INCOMPLETE
     // can't be zero, will tweak pot->increment scaling after testing
     return (uint8_t)(UINT8_MAX - ((uint32_t)reading * (UINT8_MAX - 1u) / POT_ADC_MAX));
 }
@@ -115,17 +137,12 @@ void cycle_wavetable() { //COMPLETE
     if (!debounce_wavetable())
         return;
     wtable_mode = (WavetableMode_t)((wtable_mode + 1) % WTABLE_MODE_COUNT);
-    
+    if (wtable_mode == WTABLE_MODE_COUNT) wtable_mode++;
     //assign wavetables depending on mode
     //envelope state does not affect wavetable selection
     const uint16_t *table = wavetables[wtable_mode];
     for (int i = 0; i < NUM_VOICES; i++)
-        g_voices[i].osc_table = table;
+        g_v[i].osc_table = table;
    return;
 }
 
-static bool button_timer_cb(repeating_timer_t *rt) { //UNUSED, COMPLETE
-    (void)rt;
-    cycle_wavetable();
-    return true;
-}

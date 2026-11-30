@@ -1,47 +1,28 @@
 #include "voices.h"
 #include "hardware/gpio.h"
 #include "pico/stdlib.h"
+#include "midi.h"
+#include "gpio.h"
+#include "voices.h"
+#include "pot.h"
 
-volatile EnvParams_t g_env_params;
 MidiRingBuffer_t g_midi_rb;
 MidiFSMState_t g_midi_fsm;
-WavetableMode_t wtable_mode;
+
 MidiByte_t g_midi_running_status;
-uint8_t cycle_wtable_matrix;
+
 MidiNote_t g_midi_note; //full MIDI note currently being built
 
-const uint16_t *const wavetables[WTABLE_MODE_COUNT] = {
-    [PLAIN_SINE]    = PLAIN_sin,
-    [PLAIN_SAW]     = PLAIN_saw,
-    [PLAIN_TRI]     = PLAIN_tri,
-    [PLAIN_SQU]     = PLAIN_squ,
-    [AKWF_BW_SIN]   = AKWF_sin_0001,
-    [AKWF_BW_SAW]   = AKWF_saw_0001,
-    [AKWF_BW_TRI]   = AKWF_tri_0001,
-    [AKWF_BW_SQU]   = AKWF_sq_0001,
-    [AKWF_LINEAR]   = AKWF_linear_0001,
-    [AKWF_PIANO]    = AKWF_piano_0001,
-    [AKWF_VIOLIN]   = AKWF_violin_0001,
-    [AKWF_THEREMIN] = AKWF_theremin_0001,
-    [AKWF_OBOE]     = AKWF_oboe_0001,
-    [AKWF_OVERTONE] = AKWF_overtone_0001,
-    [AKWF_HVOICE]   = AKWF_hvoice_0001,
-    [AKWF_EBASS]    = AKWF_ebass_0001,
-};
+volatile bool g_kill_all_voices_flag;
+
 
 //fx declarations
-MidiNote_t dq_midi_rb (MidiRingBuffer_t *rb);
-int eq_midi_rb (MidiRingBuffer_t *rb, MidiNote_t new_note);
-void init_midi ();
-void midi_uart_init ();
-report_midi_overflow();
-void midi_fsm(uint8_t byte);
 
 //************************************************************** */
 //isr
-void ISR_midi () { //COMPLETE
+void ISR_midi () { //INCOMPLETE: TODO: handle rx threshold and recieve timeout interruts
     //acknowledge interrupt; copied from lab 7
-    uart_get_hw(MCU0_MIDI_UART)->icr = UART_UARTICR_RXIC_BITS;
+    //uart_get_hw(MCU0_MIDI_UART)->icr = UART_UARTICR_RXIC_BITS;
     //read byte from uart
     if (!uart_is_readable(MCU0_MIDI_UART))
         return;
@@ -59,23 +40,36 @@ MidiNote_t dq_midi_rb (MidiRingBuffer_t *rb) { //COMPLETE
 
 int eq_midi_rb (MidiRingBuffer_t *rb, MidiNote_t new_note) { //COMPLETE
     //overwrites oldest byte in case of overflow
-    rb->head++;
-    int overflow = ((rb->head) == rb->tail);
-    if (overflow) rb->tail++;
-    rb->fifo[rb->head] = new_note;
-    return overflow;
+    uint16_t next_head = (rb->head + 1) % MIDI_RINGBUFFER_SIZE;
+
+    if (next_head != rb->tail) {
+        rb->fifo[rb->head] = new_note;
+        rb->head = next_head;
+        return 0;
+    } else {
+        // Buffer is full: incoming byte is dropped
+        return 1;
+    }
 }
 
-void report_midi_overflow() { //INCOMPLETE
+void report_midi_overflow() { //COMPLETE
+    kill_all_voices();
     return;
 }
 
-void init_midi () { //COMPLETE
+void kill_all_voices() { //INCOMPLETE
+    g_kill_all_voices_flag = true;
+    return;
+}
+
+void init_MIDI () { //COMPLETE
+    g_kill_all_voices_flag = false;
     cycle_wtable_matrix = 0;
     gpio_init(MCU0_WAVETABLE_BTN_PIN);
     gpio_set_dir(MCU0_WAVETABLE_BTN_PIN, GPIO_IN);
     gpio_pull_down(MCU0_WAVETABLE_BTN_PIN);
-
+    g_midi_rb.head = 0;
+    g_midi_rb.tail = 0;
     g_midi_fsm = MIDI_STATE_WAIT_FOR_STATUS;
 
     midi_uart_init();
