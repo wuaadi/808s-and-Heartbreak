@@ -10,9 +10,13 @@ enum {
     DEBUG_TX_PIN = 0,
     DEBUG_RX_PIN = 1,
     DEBUG_BAUD = 115200,
-    MIDI_TX_PIN = 24,
     MIDI_RX_PIN = 25,
-    MIDI_BAUD = 31250,
+    MIDI_BAUD = 31250
+};
+
+#ifndef MIDI_RX_ONLY
+enum {
+    MIDI_TX_PIN = 24,
     MIDI_MESSAGE_SIZE = 3,
     RX_TIMEOUT_US = 20000,
     TEST_DELAY_MS = 500
@@ -51,6 +55,7 @@ static void test_message(const uint8_t message[MIDI_MESSAGE_SIZE])
            (unsigned)message[0], (unsigned)message[1], (unsigned)message[2],
            (unsigned)received[0], (unsigned)received[1], (unsigned)received[2]);
 }
+#endif
 
 int main(void)
 {
@@ -59,9 +64,19 @@ int main(void)
     uart_init(uart1, MIDI_BAUD);
     uart_set_format(uart1, 8, 1, UART_PARITY_NONE);
     uart_set_hw_flow(uart1, false, false);
-    gpio_pull_up(MIDI_RX_PIN); // Keep RX idle high if the jumper is absent.
+    gpio_pull_up(MIDI_RX_PIN); // Keep RX idle high when nothing is connected.
+#ifndef MIDI_RX_ONLY
     gpio_set_function(MIDI_TX_PIN, GPIO_FUNC_UART);
+#endif
     gpio_set_function(MIDI_RX_PIN, GPIO_FUNC_UART);
+
+#ifdef MIDI_RX_ONLY
+    puts("MIDI RX ready: GP25, 31250, 8N1");
+
+    for (;;) {
+        printf("RX: %02X\n", (unsigned)(uint8_t)uart_getc(uart1));
+    }
+#else
     // Let a frame detected during pin setup finish before draining the FIFO.
     sleep_us((10 * 1000000 + MIDI_BAUD - 1) / MIDI_BAUD);
 
@@ -73,4 +88,5 @@ int main(void)
         test_message(NOTE_OFF);
         sleep_ms(TEST_DELAY_MS);
     }
+#endif
 }
