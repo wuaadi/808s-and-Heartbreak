@@ -1,222 +1,173 @@
-PROJECT ERROR LOG
-=================
-Review of primary-synth-engine-audioblock, 2026-11-25.
-This is a static review plus PlatformIO build attempts, not a hardware test.
-The source is unfinished; later build failures may reveal additional issues.
-The large/generated build output was not reviewed as project source.
+CURRENT PROJECT ERROR LOG
+=========================
+Review: 2026-11-30
+Scope: current project source, headers, configuration and relevant design
+notes. As requested, newpress() and newrelease() were not reviewed. This is
+a static review and build attempt; no hardware tests were performed.
+Line numbers refer to the current source.
 
-BUILD AND DECLARATIONS
-----------------------
-1. platformio.ini:9 - include_dir is a project option, not an [env:proton]
-   option. PlatformIO ignores it, and the build cannot find project headers.
-   Put [platformio] on its own and set include_dir = header under it.
+BUILD BLOCKERS
+--------------
+1. (DONE) platformio.ini:2 - include_dir expects one directory, not a comma-separated
+   list. PlatformIO treats "header, src, AWKF-FREE" as a single path, so the
+   normal build cannot find voices.h, pot.h or gpio.h. Use include_dir = header;
+   add any other actual include directories separately via build flags if needed.
 
-2. src/i2s_tx.pio:2 - .side_set 1 is mandatory, but most instructions omit
-   side values. pioasm rejects the program. Specify side values for every
-   instruction, and verify the resulting clock timing (see item 19).
+2. (DONE) header/midi.h:34-49 - MidiNote_t uses MidiByte_t before MidiByte_t is
+   defined. Move the uint8_t typedef before MidiNote_t.
 
-3. header/osc.h is deleted in the current worktree, but src/main.c:11 still
-   includes it. Waveform and envelope table symbols and wavetable mode
-   identifiers are also missing from the current source. The local
-   header/AKWF-FREE/AKWF-c/waveforms directory is empty. Restore or provide
-   the intended declarations, definitions, and waveform assets as needed.
+3. (DONE) src/midi.c:1-13 and src/pot.c:101-115 - midi.c uses MIDI, GPIO and pot
+   types/macros without including their headers. pot.c uses WavetableMode_t,
+   wtable_mode and cycle_wtable_matrix without their declarations. Include the
+   correct headers where these symbols are used. A diagnostic build with
+   -I header confirms the missing type and identifier errors.
 
-4. header/voices.h:20 - The members of Voice_t use commas instead of
-   semicolons between declarations of different types. This does not compile.
-   EnvState_t is also used before its typedef at line 50.
+4. (DONE) src/midi.c:13-29 and src/main.c:199 - Wavetable mode identifiers,
+   PLAIN_* and AKWF_* tables, and AKWF_WAVETABLE_SIZE are not defined in
+   the current project source. No g_v array definition was found either:
+   header/voices.h:53 only declares it. The local waveform directory is
+   empty. Supply the intended declarations, definitions and data.
 
-5. header/midi.h:27 - MidiNote_t is used before its typedef, and
-   MidiFSMState_t is declared as an extern before its typedef. The header
-   should include stdint.h for uint8_t/uint32_t. midi_event_last is defined
-   in the header rather than declared extern, which can create multiple
-   definitions. src/midi.c also needs the headers declaring the MIDI, pot,
-   GPIO, UART, and IRQ types and symbols it uses.
+5. (DONE) header/voices.h:58 versus src/main.c:25 - g_MIDInote_to_phase is declared
+   as 127 elements but defined as 128; the compiler reports conflicting types.
+   MIDI note numbers run from 0 to 127, so the declaration should match 128.
 
-6. header/pot.h:24 and src/midi.c:14 - wavetables has an initializer in
-   both places. An initialized extern declaration is a definition; keep one
-   definition in a C file and only an extern declaration in the header.
-   The table's identifiers and waveform data must also be declared.
+6. (DONE) header/voices.h:30-49 and src/main.c:187 - Voice_t has no velocity
+   member, but env_update reads v->velocity. Choose the intended type and
+   define the member so velocity scaling can compile.
 
-7. header/voices.h:42 and src/main.c:19 - Audio buffers have different
-   names and types across files: g_audioblock_* are declared int16_t, while
-   g_block_* are defined uint32_t. audio.c uses g_block_* without matching
-   extern declarations. g_MIDInote_to_freq is declared int16_t but defined
-   uint32_t. render_block takes int16_t * but receives uint32_t * and ignores
-   its argument; format_for_pio takes int32_t * but receives uint32_t *.
-   Define one consistent buffer representation and matching interfaces.
+7. (DONE) src/main.c:35,208 - render_block is declared without a return type and
+   defaults to int with this compiler, conflicting with its void definition.
+   Declare it void.
 
-8. src/audio.c:89 - pio and sm are undeclared in this file. The I2S module
-   uses pio0 and state machine 0; the DMA destination and DREQ must match.
-   ISR_audioblock, init_i2s_tx, swap_audioblocks and init_AUDIO also need
-   appropriate shared declarations and includes at their call sites.
+8. (DONE) src/main.c:33,63,191,253 - init_midi_phase_table requires a table pointer,
+   but both calls pass no argument; the compiler rejects them. Call it once,
+   with g_MIDInote_to_phase, before MIDI notes can be processed. The extra call
+   in init_set_priorities is unrelated to setting priorities.
 
-9. src/main.c:60 - init_MIDI(): has a colon rather than a semicolon and
-   does not match the defined name init_midi. The init_POT and init_AUDIO
-   calls also need visible prototypes. MIDION and MIDIOFF do not match the
-   MIDI_NOTE_ON and MIDI_NOTE_OFF constants. newpress takes one argument but
-   is called with two; newrelease is given a note number although its
-   implementation expects a phase increment.
+9. (DONE) src/main.c:64 and src/midi.c:68 - main calls init_MIDI(), but the
+   declared and defined function is init_midi(). C names are case-sensitive.
 
-10. src/midi.c:38 - report_midi_overflow is declared without a return type
-    and then defined as void; its current body does nothing. Make its
-    declaration and definition match and provide real overflow reporting.
+10. (DONE) header/voices.h:75,94 - env_a_table and env_dr_table are definitions
+    in a header included by multiple C files. Once compilation reaches
+    linking, this causes multiple definitions. Declare them extern in the
+    header and define each once in a C file.
 
-11. src/pot.c:123 versus header/voices.h:42 - g_voices and g_v are different
-    names; only g_v is declared and no definition of either voice array was
-    found. The wavetable table contains const uint16_t pointers, but Voice_t
-    declares int16_t *osc_table. Choose the waveform representation and
-    consistent const-qualified pointer type.
+OSCILLATOR, ENVELOPES AND AUDIO
+------------------------------
+11. (DONE) src/main.c:199 - The calculated phase increment is missing the 2^24
+    fractional factor (it is commented out). For a 32-bit accumulator and
+    the top 8 bits as a 256-entry index, use approximately
+    round(frequency * 2^32 / SAMPLE_RATE). Otherwise pitches are far too
+    low, with low notes potentially producing an increment of zero.
 
-STARTUP, DMA, AND AUDIO
------------------------
-12. src/main.c:59 and src/audio.c:102 - Startup never calls init_audioblocks,
-    so g_block_CPU and g_block_I2S remain null before DMA is configured and
-    started. It also never calls init_GPIO, init_set_priorities, or the MIDI
-    phase-table initializer. Establish an explicit startup order before
-    enabling interrupts and DMA.
+12. (DONE) header/voices.h:75,94 and src/main.c:157-178 - The attack table
+    decreases from 65535 to 0; the decay/release table increases from 0 to
+    65535. The current envelope formulas use attack directly, subtract
+    (65535 - decay table) from full scale, and multiply the release latch
+    by the release table. Thus attack falls, decay rises from sustain to
+    full scale, and release rises rather than fades. Make table direction
+    and formulas agree.
 
-13. src/audio.c:95 - The DMA interrupt is enabled before the old channel
-    interrupt is acknowledged. Clear stale pending status before enabling
-    the channel/CPU IRQ, and ensure the handler and buffers are ready.
-    Claim/check the chosen DMA channel if other code might use it.
+13. (DONE) src/pot.c:31 and src/main.c:145-187 - g_env_params is written from the
+    pots but never read into any voice. The voice a_inc, d_inc, r_inc and
+    s_level fields consequently have no initialization path in the current
+    code; zero increments leave an envelope stuck in its stage. Define how
+    pot updates are applied and initialize the fields before rendering.
 
-14. src/main.c:190-222 and src/i2s_tx.c:68 - The PIO consumes one 32-bit
-    word per channel slot, but the DMA block contains 64 words and the
-    renderer advances the oscillator once per word. At 40 kHz stereo this
-    is 32 frames, or 0.8 ms of audio, not 64 mono samples or 1.6 ms. The
-    left and right slots receive successive samples rather than copies of
-    one mono sample. To deliver 64 mono frames, pack 128 words, duplicate
-    each sample into both slots, and make buffer sizes and DMA count agree.
+14. (DONE) src/main.c:210-236 - render_block clears only 64 words but later mixes
+    into even indices through 126, then formats all 128 words. The second
+    half can contain a previous block's packed data, causing incorrect audio
+    on buffer reuse. Clear all 128 words before mixing. Initial startup's
+    static arrays are zero-initialized, but that does not fix later blocks.
 
-15. src/main.c:198-225 - The mix buffer is unsigned even though the summed
-    signal can be negative. format_for_pio loops over NUM_VOICES (16), not
-    AUDIOBLOCK_SIZE (64), references undefined mix, and lacks braces: its
-    later statements are outside the loop and i is out of scope. Signed
-    left-shifting negative samples is undefined. Accumulate in a sufficiently
-    wide signed type, scale/clip deliberately, and pack through an unsigned
-    representation for every output word.
+15. (DONE) src/main.c:243-249 - The lower-bound test compares unsigned arr[i] to
+    INT16_MIN instead of comparing signed s_arr[i]. Usual unsigned conversion
+    can make normal nonnegative samples compare below the converted bound,
+    producing incorrect output. Use the signed value for both clamp checks.
 
-16. src/main.c:191 and src/main.c:133 - freq_to_phase has no implementation.
-    The table called g_MIDInote_to_freq is filled with phase increments,
-    then read as frequency and passed through freq_to_phase again. The
-    initializer omits the 2^24 fractional factor required by a 32-bit
-    accumulator indexed with phase_acc >> 24. A direct increment is roughly
-    round(frequency * 2^32 / sample_rate); decide on one table meaning.
+16. (DONE) src/main.c:224,242,249 - Right-shifting negative signed values is
+    implementation-defined, while left-shifting a negative signed sample is
+    undefined behavior. Use defined signed scaling, then convert the clipped
+    sample through uint16_t and shift a uint32_t to pack bits 30-15.
 
-17. src/main.c:24,183 - MIDI has note numbers 0 through 127 (128 values).
-    The table has 127 entries, but the initializer writes 128 and MIDI note
-    127 can be indexed. Allocate 128 entries and initialize before use.
+17. (DONE) src/audio.c:57-65 - init_audioblocks clears only 64 of each 128-word
+    block. Global arrays start zeroed on first boot, but reinitializing after
+    playback leaves the latter half unchanged. Clear the complete buffers.
 
-18. src/main.c:40 - DMA is restarted before rendering, which allows the CPU
-    to render the freed buffer while DMA reads the other one. However there
-    is no deadline/underrun detection, and rendering runs inside the DMA
-    ISR while higher-priority MIDI can interrupt it. Measure the worst-case
-    rendering time against the actual 32-frame block deadline and ensure a
-    buffer is ready before DMA reads it.
+18. (TBD) src/i2s_tx.c:22-31 and src/i2s_tx.pio:1-17 - The PIO program is
+    maintained twice: C manually encodes the instructions while PlatformIO
+    assembles the separate .pio file. Changes to the .pio source do not
+    automatically update the manually encoded instructions.
 
-19. src/i2s_tx.c:25-66 - The C file manually encodes the PIO program; the
-    .pio file is separately compiled and can diverge from it. The PIO
-    sequence has extra setup instructions between bit loops, producing
-    nonuniform BCLK periods around channel boundaries. Check BCLK/LRCLK
-    timing and the I2S one-bit delay with the target receiver and a logic
-    analyzer. pio_add_program_at_offset can return a negative error, but its
-    result is stored in unsigned uint without checking.
+19. (CHECK w MAJD) src/i2s_tx.pio:4-17 - The PIO executes additional side-0 setup
+    instructions between the 32-bit slot loops, so BCLK's low period is
+    longer at slot boundaries than during normal bits. Verify I2S BCLK,
+    LRCLK and data alignment against the receiver using a logic analyzer;
+    successful assembly alone does not establish protocol correctness.
 
-20. src/i2s_tx.c:68 - i2s_tx_write_sample writes directly to the same PIO
-    TX FIFO targeted by DMA. Do not use it concurrently with DMA; mixed
-    writers would interleave words and disrupt channel/sample alignment.
+20. (CHECK W MAJD) src/i2s_tx.c:37 - pio_add_program_at_offset returns a negative error on
+    failure, but the result is stored as uint and used without checking.
+    Check the signed result before using it as an instruction offset.
 
-VOICE AND ENVELOPE LOGIC
-------------------------
-21. src/main.c:71-100 - Voice selection stops at the first free slot before
-    checking later slots for an already-playing matching note. This can
-    allocate duplicate voices for a repeated note. The loop also stops
-    aging later voices when it breaks. Search for a matching note before
-    choosing a free or oldest voice, and define the desired retrigger rule.
+21. (TBD) src/main.c:40-54 - DMA restarts before rendering the freed block, but
+    there is no measurement or detection of a missed rendering deadline.
+    At 64 stereo frames and 40 kHz a block is nominally 1.6 ms. If DMA
+    finishes the next block before the ISR finishes rendering, playback can
+    stall while waiting for the ISR to return and service the next IRQ.
+    Measure worst-case execution time, including MIDI preemption.
 
-22. src/main.c:96-109,114-131 - Note velocity is read but never stored in
-    the voice, although env_update multiplies by v->velocity. Release
-    compares phase_inc, while the caller passes the MIDI note number.
-    Store a consistent note identity and velocity; use the same identity
-    for allocation and release.
-
-23. src/main.c:140-178 - ENV_STATE_OFF leaves level uninitialized, yet
-    level is used after the switch. Voice_t has no env_base_level member.
-    env_amp_latch is read during release but never set on note-off.
-    Starting/restarting a note also does not reset env_idx or establish its
-    envelope parameters. Define a safe release latch and retrigger behavior.
-
-24. src/pot.c:39 and src/main.c:140 - ADC-derived g_env_params are never
-    copied into the voices, so the controls do not affect a_inc, d_inc,
-    s_level, or r_inc. Also coordinate updates to the multi-field parameter
-    struct and voice state between main code and interrupts.
-
-25. src/main.c:71-109,198-214 and src/pot.c:117 - Main, the audio ISR,
-    and the pot ISR read/write voice fields and oscillator pointers without
-    a synchronization/ownership scheme. An interrupt can observe a partially
-    updated voice or change its waveform mid-block. Use a safe handoff or
-    short critical sections; do not hold interrupts off for an entire render.
-
-MIDI AND TIMERS
----------------
-26. src/midi.c:58-70 - The ring buffer increments head before writing but
-    dequeues from the current tail. Initially, the first message is written
-    at index 1 while dequeue reads index 0. Publish the data before
-    advancing head, with one consistent empty/full convention. The producer
-    also changes tail on overflow while the consumer changes it, so protect
-    that shared operation or choose a single-producer/single-consumer policy.
-    Silent drops or overwriting note-off messages can leave voices sounding.
-
-27. src/midi.c:41-50 - The ISR reads only one byte and clears only RXIC.
-    RX FIFO threshold and receive-timeout interrupts can both occur. Verify
-    that all queued bytes are serviced and timeout/overrun conditions are
-    handled; a bounded drain or a verified single-byte policy must avoid
-    FIFO overrun while respecting the audio deadline.
-
-28. src/midi.c:107-137 - The basic note FSM correctly preserves its state
-    for real-time bytes and supports running Note On/Off for MIDI_CHANNEL.
-    It intentionally ignores other channels, controllers, and system
-    messages. This means sustain and All Notes Off are unsupported; decide
-    whether that is acceptable for the connected controller. The
-    MIDI_CHANNEL macro is fixed to channel 1, so other channels are ignored.
-
-29. src/pot.c:24 and src/pot.c:70-80 - TIMER0 INTR is write-one-to-clear;
-    hw_clear_bits is not the appropriate acknowledgement. The SDK writes
-    timer0_hw->intr = 1u << alarm_num. The hardware alarm is armed only once
-    and the ISR never schedules the next alarm, so pot and button polling
-    stop after the first interrupt. Rearm each time or use a repeating timer.
-    ALARM_NUM should be an alarm index (0), not an IRQ constant, even though
-    TIMER0_IRQ_0 happens to equal 0 on this target.
-
-30. src/pot.c:104-110 and header/pot.h:11 - POT_PERIOD_US is 50,000 us,
-    so the four-high-sample debounce needs roughly 150-200 ms after a press,
-    not the 2 ms polling suggested in overview.txt. Short button presses may
-    be missed. Set the polling/debounce timing to the intended user behavior.
-
-31. header/pot.h:49-61 - pot_to_inc is declared void but the actual helper
-    is static pot_to_increment returning uint8_t. init_button is declared
-    but has no implementation. Align or remove unused public declarations.
-
-DOCUMENTATION AND VALIDATION
+MIDI, TIMER AND SHARED STATE
 ----------------------------
-32. pseudocode/dma_pio_explained.txt describes old int16_t audio arrays and
-    an old faulty swap, while the current source uses uint32_t arrays and
-    swaps pointers. Its recommendation to rewrite the transfer count at
-    every trigger is unnecessary when the configured count is unchanged:
-    the DMA reloads it on retrigger. Treat historical v2/v3 MIDI drafts and
-    other pseudocode as design notes rather than current implementation.
+22. (DONE) src/midi.c:54-65 - On a full ring, enqueue writes the entry, increments
+    head until it equals tail, and reports overflow without changing tail.
+    The empty test also treats head == tail as empty, so a full queue appears
+    empty and queued notes are lost. report_midi_overflow is a no-op. Check
+    fullness before publishing and implement a deliberate drop/report policy;
+    lost note-offs can leave voices sounding.
 
-33. No project test suite or hardware validation was found in the reviewed
-    source. After fixing the build, test MIDI running status/interleaving
-    and queue wrap/overflow, both audio-buffer handoffs, ADC/button timing,
-    waveform packing and channel duplication. Measure ISR deadlines and
-    inspect I2S clocks and data on real hardware.
+23. (DONE) src/midi.c:36-43,78-86 - The UART ISR reads one byte per interrupt.
+    The SDK enables both RX threshold and receive-timeout interrupts; a
+    remaining byte below threshold may wait for timeout. UART overrun and
+    receive errors are not detected. Verify service latency and FIFO behavior
+    under load; on data loss report it and resynchronize the MIDI parser.
+    This is distinct from the software ring-buffer overflow above.
 
-Build evidence:
-- Normal `pio run -e proton`: failed because include_dir is ignored,
-  project headers are missing from the include path, and pioasm rejects
-  missing side-set values.
-- A second build with a temporary -I header flag still failed, including
-  the missing osc.h, invalid Voice_t declarations, undeclared buffers,
-  missing MIDI/pot types and missing waveform symbols. No source was
-  modified for this diagnostic build.
+24. (DONE) src/pot.c:16-31,61-71 - The hardware alarm is armed once in init_POT
+    and ISR_pot does not rearm it, so periodic pot/button updates stop after
+    the first firing. TIMER0 INTR is write-one-to-clear: use a direct write
+    of the alarm bit rather than a set-bits alias, which may affect other
+    pending alarm bits. Schedule the next alarm or use a repeating timer.
+
+25. (DONE) src/pot.c:109-115 and src/main.c:212-223 - The lower-priority pot ISR
+    changes each voice's osc_table in a loop; the audio ISR can preempt it
+    partway through and render a block with mixed old/new waveforms. The
+    pointer assignment also discards const: wavetables contains pointers to
+    const uint16_t while Voice_t::osc_table is uint16_t *. Keep a consistent
+    const type and apply waveform changes coherently at a block boundary.
+
+26. (TBD) src/pot.c:31 and header/pot.h:22 - g_env_params is a volatile struct
+    written by an ISR. Volatile alone does not make the entire multi-field
+    update atomic. When adding a reader, arrange a coherent snapshot or a
+    short protected handoff so attack/decay/sustain/release are consistent.
+
+OTHER NOTES
+-----------
+27. header/midi.h:20 - The comment says channel voice messages "cancel
+    running status". They replace it with the new channel status. The FSM
+    deliberately clears its stored status for unwanted channel messages,
+    which is valid for this note-only parser.
+
+28. pseudocode/dma_pio_explained.txt still describes earlier buffer types,
+    pointer names and swap code. It recommends rewriting the transfer count
+    on every restart; on this DMA the configured count is reloaded when the
+    channel is triggered, so rewriting it is unnecessary when unchanged.
+
+BUILD VERIFICATION
+------------------
+- Normal `pio run -e proton`: failed because project headers were not found.
+  The current .pio file assembled successfully.
+- A second run with a temporary `-I header` flag failed with the type,
+  declaration, missing-symbol and call errors described above. No source or
+  project configuration was changed for this diagnostic. The build did not
+  reach linking; additional link issues may become visible after fixes.

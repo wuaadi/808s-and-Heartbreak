@@ -10,30 +10,34 @@
 #include "voices.h"
 #include "midi.h"
 #include "gpio.h"
+#include "pot.h"
+#include "i2s_tx.h"
 
 
 //Data structures list for VOICE ALLOCATION
 
 //audio blocks
-uint32_t g_block_A [AUDIOBLOCK_SIZE];
-uint32_t g_block_B [AUDIOBLOCK_SIZE];
+uint32_t g_block_A [STEREO_BLOCK_SIZE];
+uint32_t g_block_B [STEREO_BLOCK_SIZE];
 uint32_t * g_block_CPU; //the block that is currently being generated
 uint32_t * g_block_I2S; //the block that is currently being processed by I2S/DMA
 
-uint32_t g_MIDInote_to_phase [127];
+uint32_t g_MIDInote_to_phase [128];
+
+Voice_t g_v [NUM_VOICES];
 
 //*********************************************************
 //Function declarations
-void newpress (uint8_t notenum);
+void newpress (uint8_t notenum, uint8_t velocity);
 void newrelease (uint8_t notenum);
 void voice_allocation();
-uint32_t freq_to_phase(uint32_t freq);
 void env_update (Voice_t *v);
 void init_midi_phase_table(uint32_t *table);
 
-void render_block (int16_t * block);
-void format_for_pio(int32_t * arr);
+void render_block (uint32_t * arg_block);
+void format_for_pio(uint32_t * arr);
 void init_set_priorities(void);
+void reset_voices();
 
 //*******************************************************
 //audio block generation ISR
@@ -57,7 +61,10 @@ void ISR_audioblock (void) { //COMPLETE
 //************************************************************
 //main loop
 int main (void) {
-    init_MIDI():
+    init_GPIO();
+    init_set_priorities();
+    init_midi_phase_table(g_MIDInote_to_phase);
+    init_MIDI();
     init_POT();
     init_AUDIO();
     for (;;) {
@@ -68,34 +75,50 @@ int main (void) {
 //************************************************************** */
 //FUNCTION LIST FOR VOICE alloca
 
-void newpress (uint32_t notenum) { //complete
+void newpress (uint8_t notenum, uint8_t velocity) { //complete
     //variables to keep track of:
     int age_oldest = 0;
     int idx_target = -1;
+    bool found_duplicate = 0;
     for (int i=0; i<NUM_VOICES; i++) {
-        g_v[i].age++; //unconditionally increment all voice ages
         //a. if same note is already playing, restart it
-        if (g_v[i].phase_inc == g_MIDInote_to_phase [notenum] && g_v[i].pressed == true) {
+        if (g_v[i].notenum == notenum && g_v[i].pressed == true) {
             idx_target = i;
-            break;
+            found_duplicate = 1;
         }
-        //b. search for unused voice
-        if (g_v[i].env_state == ENV_STATE_OFF) {
-            idx_target = i;
-            break;
-        }
-        //c. if unable, use oldest voice
-        if (g_v[i].age >= age_oldest) {
-            age_oldest = g_v[i].age;
-            idx_target = i;
-        }
-    } //for
+        g_v[i].age++; //unconditionally increment all voice ages
+    }
+    if (!found_duplicate) {
+        for (int i=0; i<NUM_VOICES; i++) {
+            //b. search for unused voice
+            if (g_v[i].env_state == ENV_STATE_OFF) {
+                idx_target = i;
+                break;
+            }
+            //c. if unable, use oldest voice
+            if (g_v[i].age >= age_oldest) {
+                age_oldest = g_v[i].age;
+                idx_target = i;
+            }
+        } //for
+    }
+    
     //turn on the target voice
     if (idx_target >= 0) {
-        g_v[idx_target].phase_inc = g_MIDInote_to_phase [notenum];;
+        g_v[idx_target].env_idx = 0;
+        g_v[idx_target].phase_acc = 0;
+        g_v[idx_target].notenum = notenum;
+        g_v[idx_target].velocity = velocity;
+        g_v[idx_target].phase_inc = g_MIDInote_to_phase [notenum];
         g_v[idx_target].pressed = true;
         g_v[idx_target].age = 0;
         g_v[idx_target].env_state = ENV_STATE_ATTACK;
+        //envelope params
+        g_v[idx_target].a_inc = g_env_params.a_inc;
+        g_v[idx_target].d_inc = g_env_params.d_inc;
+        g_v[idx_target].s_level = g_env_params.s_level;
+        g_v[idx_target].r_inc = g_env_params.r_inc;
+
     }
 } //newpress
 
@@ -103,8 +126,10 @@ void newrelease (uint8_t notenum) { //complete
     //search for note with same notenumber, release it
     for (int i=0; i<NUM_VOICES; i++) {
         if (g_v[i].notenum == notenum && g_v[i].pressed == true) {
+            g_v[i].env_idx = 0;
             g_v[i].pressed = false;
             g_v[i].env_state = ENV_STATE_RELEASE;
+            g_v[i].env_amp_latch = g_v[i].env_level;
             break;
         }
     }
@@ -120,10 +145,10 @@ void voice_allocation() { //COMPLETE
     MidiByte_t l_MIDInotenumber = l_midinote.number;
     MidiByte_t l_MIDIvelocity = l_midinote.velocity;
     //2. decodes phase increment
-    if (l_MIDIstatus == MIDION)  
-        newpress (MIDInotenumber);
-    else if (l_MIDIstatus == MIDIOFF)
-        newrelease (MIDInotenumber);
+    if (l_MIDIstatus == MIDI_NOTE_ON)  
+        newpress (l_MIDInotenumber, l_MIDIvelocity);
+    else if (l_MIDIstatus == MIDI_NOTE_OFF)
+        newrelease (l_MIDInotenumber);
     return;
 }
 
@@ -135,6 +160,7 @@ void env_update (Voice_t *v) { //complete
     switch (v->env_state) {
         case ENV_STATE_OFF:
             v->env_idx = 0;
+            level= 0;
             break;
         case ENV_STATE_ATTACK:
             level = env_a_table[v->env_idx];
@@ -146,7 +172,7 @@ void env_update (Voice_t *v) { //complete
             break;
         case ENV_STATE_DECAY: {
             uint32_t drop = UINT16_MAX - v->s_level;
-            level = UINT16_MAX - ((drop * (UINT16_MAX - env_d_table[v->env_idx])) >> 16);
+            level = UINT16_MAX - ((drop * (env_dr_table[v->env_idx])) >> 16);
             v->env_idx += v->d_inc;
             if (v->env_idx >= ENV_WAVETABLE_SIZE) {
             v->env_idx = 0;
@@ -158,7 +184,7 @@ void env_update (Voice_t *v) { //complete
             level = v->s_level;
             break;
         case ENV_STATE_RELEASE:
-            level = ((uint32_t)v->env_amp_latch * env_r_table[v->env_idx]) >> 16;
+            level = ((uint32_t)v->env_amp_latch * env_dr_table[v->env_idx]) >> 16;
             v->env_idx += v->r_inc;
             if (v->env_idx >= ENV_WAVETABLE_SIZE) {
             v->env_idx = 0;
@@ -167,7 +193,6 @@ void env_update (Voice_t *v) { //complete
             break;
     } //switch
 
-    v->env_base_level = (uint16_t)level;
     v->env_level = (level * v->velocity) >> 7;
     // >> 7 same as /128, scaling by max velocity value
 } //env_update
@@ -180,7 +205,7 @@ void init_midi_phase_table(uint32_t *table) { //complete
         // calculate 32-bit fixed-point phase increment
         // general formula: phase_inc = round(f * wavetable_size * 2^franctional precusion size)
 
-        double phase_inc_double = (freq * AKWF_WAVETABLE_SIZE /** powf(2, 24)*/) / SAMPLE_RATE;
+        double phase_inc_double = (freq * AKWF_WAVETABLE_SIZE * powf(2, 24)) / SAMPLE_RATE;
         //high 8 bits are index, lower for fractional interpolation (unused)
         table[n] = (uint32_t)phase_inc_double;
     }
@@ -189,40 +214,69 @@ void init_midi_phase_table(uint32_t *table) { //complete
 //***************************************************************** */
 //FX LIST FOR AUDIOBLOCK ISR
 
-void render_block (int16_t * block) { //COMPLETE
-    uint32_t *ab = g_block_CPU;
-    //clear block
+void render_block (uint32_t * arg_block) { //COMPLETE; test w audio
+    
+    if (g_kill_all_voices_flag) {
+        g_kill_all_voices_flag = false;
+        reset_voices();
+    }
+
+    //treat as signed during mixing to handle negative sums
+    int32_t *ab = (int32_t *) arg_block;
+    //1. clear block
     for (int k=0; k<AUDIOBLOCK_SIZE; k++) 
         ab[k] = 0;
-    //sum 
+
+    //2. sum active voices
     for (int j=0;  j< NUM_VOICES; j++) {
         Voice_t *v = &g_v[j];
+
         //update envelope
-        env_update(&v);
+        env_update(v);
         if (v->env_state == ENV_STATE_OFF) continue;
-        for (int i=0; i<AUDIOBLOCK_SIZE ; i++) {
+        for (int i=0; i<STEREO_BLOCK_SIZE ; i += 2) {
             //do all generation for each sample
             v->phase_acc += v->phase_inc;
             int32_t s = (int32_t)v->osc_table[v->phase_acc >> 24] - 32768; //subtract dc offset; choose only top 8 index bits from phase
-            //aduio summing
-            ab[i] += (s * (int32_t)(v->env_level >> 1)) >> 15; //total right-shift = 16      
+
+            //aduio summing for left channel
+            int32_t sample_val = (s * (int32_t)(v->env_level >> 1)) >> 15; //total right-shift = 16  
+            ab[i] += sample_val;
+
+            //duplicate into r channel
+            ab[i+1] = ab[i];    
         } //if
     }//for
-    format_for_pio (ab);
+    format_for_pio (arg_block);
 } //render_block
 
-void format_for_pio(int32_t * arr) { //COMPLETE
+void format_for_pio(uint32_t * arr) { //COMPLETE
     //handles scaling for sum, shifting for pio output
-    for (int i=0; i<NUM_VOICES; i++)
-        if (arr[i] > INT16_MAX) arr[i] = INT16_MAX;
-        else if (mix < INT16_MIN) arr[i] = INT16_MIN;
-        arr[i] >>= 4; //shift down to make it fit
+
+    int32_t *s_arr = (int32_t *)arr;
+
+    for (int i=0; i<STEREO_BLOCK_SIZE; i++) { //
+        s_arr[i] >>= 4; //shift down to make it fit
+        //clamp out of bound values
+        if (s_arr[i] > INT16_MAX) 
+            s_arr[i] = INT16_MAX;
+        else if (s_arr[i] < INT16_MIN) 
+            s_arr[i] = INT16_MIN;
+        //format according to i2s_tx.pio: bit 31, 14-0 unused, bits 30-15 hold signed 16-bit sample
+
+        //unsigned shifting
         arr[i] <<= 15;
+    }
 } //format_for_pio
 
 void init_set_priorities(void) { //COMPLETE
-    init_midi_phase_table();
+    //TODO: measure worst-case MIDI ISR and block generation ISR.
     irq_set_priority(MIDI_IRQ, 0x00); // MIDI is most important
     irq_set_priority(DMA_IRQ,   0x40); //then audio block generation (takes a while)
     irq_set_priority(POT_IRQ,     0xC0); // pot least important
+}
+
+void reset_voices () {
+    for (int i=0; i < NUM_VOICES; i++)
+        g_v[i].env_state = ENV_STATE_OFF;
 }

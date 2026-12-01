@@ -7,12 +7,6 @@
 #include "gpio.h"
 #include "i2s_tx.h"
 
-#define I2S_PIO pio0
-#define I2S_SM 0
-
-// Two 32-bit channel slots plus PIO setup cycles between slots.
-#define I2S_FRAME_INSTRUCTIONS 133.0f
-
 static uint16_t i2s_tx_instructions[9];
 
 static const struct pio_program i2s_tx_program = {

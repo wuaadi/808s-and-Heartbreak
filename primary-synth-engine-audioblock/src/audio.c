@@ -6,8 +6,12 @@
 #include "hardware/dma.h"
 #include "hardware/adc.h"
 
+#include "hardware/pio.h"
+#include "hardware/pio_instructions.h"
+
 #include "gpio.h"
 #include "voices.h"
+#include "i2s_tx.h"
 
 
 
@@ -46,10 +50,6 @@ on 2nd interrupt:
 //********************************************************* */
 //function declarations
 
-void init_audioblocks();
-void swap_audioblocks();
-void init_dma();
-void init_AUDIO();
 
 //********************************************************* */
 //function definitions
@@ -57,7 +57,7 @@ void init_AUDIO();
 void init_audioblocks() { //COMPLETE
 //g_oblock_CPU is the block that memory is writing to
   //initialize both audioblocks to silence and init pointer to audioblock A
-  for (int i=0; i<AUDIOBLOCK_SIZE; i++) {
+  for (int i=0; i<STEREO_BLOCK_SIZE; i++) {
     g_block_A[i] = 0; 
     g_block_B[i] = 0; 
   }
@@ -83,23 +83,26 @@ void init_dma () { //COMPLETE
     channel_config_set_write_increment(&c, false); //usually disabled for mem->peripheral transfer
     channel_config_set_dreq(&c, DREQ_PIO0_TX0);
 
+    PIO pio = I2S_PIO;
+    uint sm = I2S_SM;
     dma_channel_configure( //note: reconfigure DMA each time swap blocks
         DMA_CHANNEL, 
         &c,
         &pio->txf[sm],    // to PIO TX FIFO
         g_block_I2S, //from audioblock for I2S
-        64,               // 64 word transfers (format is int16_t), no retriggering
+        2*AUDIOBLOCK_SIZE,               // 64 word transfers (format is int16_t), no retriggering
         false             // configure now; start when ready
     );
     //set handler & IRQ
+    dma_channel_acknowledge_irq0(DMA_CHANNEL);
     dma_channel_set_irq0_enabled(DMA_CHANNEL, true);
     irq_set_exclusive_handler(DMA_IRQ_0, ISR_audioblock);
     irq_set_enabled(DMA_IRQ_0, true);
-    dma_channel_acknowledge_irq0(DMA_CHANNEL);
     //
 }
 
 void init_AUDIO() { 
+    init_audioblocks();
     init_dma ();
     init_i2s_tx();
     dma_channel_start(DMA_CHANNEL);
