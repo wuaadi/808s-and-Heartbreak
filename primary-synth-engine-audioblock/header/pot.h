@@ -28,6 +28,8 @@ typedef enum {
 
 extern volatile EnvParams_t g_env_params;
 
+extern volatile bool g_cycle_wt_flag;
+
 extern const uint16_t *const wavetables[WTABLE_MODE_COUNT];
 
 extern WavetableMode_t wtable_mode;

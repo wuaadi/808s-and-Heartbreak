@@ -40,7 +40,7 @@ MidiNote_t dq_midi_rb (MidiRingBuffer_t *rb) { //COMPLETE
 
 int eq_midi_rb (MidiRingBuffer_t *rb, MidiNote_t new_note) { //COMPLETE
     //overwrites oldest byte in case of overflow
-    uint16_t next_head = (rb->head + 1) % MIDI_RINGBUFFER_SIZE;
+    uint16_t next_head = (rb->head + 1) & (MIDI_RINGBUFFER_SIZE - 1); //equivalent to % MIDI_RINGBUFFER_SIZE;
 
     if (next_head != rb->tail) {
         rb->fifo[rb->head] = new_note;
@@ -57,7 +57,7 @@ void report_midi_overflow() { //COMPLETE
     return;
 }
 
-void kill_all_voices() { //INCOMPLETE
+void kill_all_voices() { //COMPLETE
     g_kill_all_voices_flag = true;
     return;
 }

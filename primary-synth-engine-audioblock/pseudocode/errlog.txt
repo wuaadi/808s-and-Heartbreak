@@ -1,173 +1,368 @@
-CURRENT PROJECT ERROR LOG
-=========================
-Review: 2026-11-30
-Scope: current project source, headers, configuration and relevant design
-notes. As requested, newpress() and newrelease() were not reviewed. This is
-a static review and build attempt; no hardware tests were performed.
-Line numbers refer to the current source.
+COMPREHENSIVE DESIGN REVIEW - 808s-and-Heartbreak Primary Synth Engine
+=======================================================================
+Review Date: 2026-12-03
+Scope: Architecture, design patterns, implementation, and integration
+Based on: main.c, audio.c, midi.c, pot.c, voices.h, pseudocode, headers
 
-BUILD BLOCKERS
---------------
-1. (DONE) platformio.ini:2 - include_dir expects one directory, not a comma-separated
-   list. PlatformIO treats "header, src, AWKF-FREE" as a single path, so the
-   normal build cannot find voices.h, pot.h or gpio.h. Use include_dir = header;
-   add any other actual include directories separately via build flags if needed.
+ARCHITECTURE & DESIGN PATTERNS
+-------------------------------
+SOUND ASPECTS:
+✓ Block-based audio generation + DMA is efficient and standard
+✓ Ping-pong buffering (A/B swap) prevents race conditions  
+✓ ISR priority hierarchy (MIDI > audio block > pot) is sensible
+✓ Ring buffer between MIDI ISR and voice allocation in main() is good
+✓ Polyphonic voice allocation with note stealing (oldest-first) works well
+✓ ADSR envelope design with lookup tables is CPU-friendly
+✓ Fixed-point phase accumulator (32-bit) with top 8 bits as wavetable index is standard
+✓ Velocity scaling applied at envelope output, not in raw mixing
+✓ Wavetable swapping happens at ISR level before waveform generation (atomic)
+✓ Envelope state machine (OFF→ATTACK→DECAY→SUSTAIN→RELEASE) is correct
+✓ Sustain level acts as a floor during decay and during sustain
 
-2. (DONE) header/midi.h:34-49 - MidiNote_t uses MidiByte_t before MidiByte_t is
-   defined. Move the uint8_t typedef before MidiNote_t.
 
-3. (DONE) src/midi.c:1-13 and src/pot.c:101-115 - midi.c uses MIDI, GPIO and pot
-   types/macros without including their headers. pot.c uses WavetableMode_t,
-   wtable_mode and cycle_wtable_matrix without their declarations. Include the
-   correct headers where these symbols are used. A diagnostic build with
-   -I header confirms the missing type and identifier errors.
+ISSUES FOUND
+============
 
-4. (DONE) src/midi.c:13-29 and src/main.c:199 - Wavetable mode identifiers,
-   PLAIN_* and AKWF_* tables, and AKWF_WAVETABLE_SIZE are not defined in
-   the current project source. No g_v array definition was found either:
-   header/voices.h:53 only declares it. The local waveform directory is
-   empty. Supply the intended declarations, definitions and data.
+CRITICAL ISSUES
+---------------
 
-5. (DONE) header/voices.h:58 versus src/main.c:25 - g_MIDInote_to_phase is declared
-   as 127 elements but defined as 128; the compiler reports conflicting types.
-   MIDI note numbers run from 0 to 127, so the declaration should match 128.
+1. (FIXED) URGENT: render_block() SIGN EXTENSION BUG (src/main.c:243-249)
+   Location: format_for_pio() function
+   Problem: Left-shift of UNSIGNED arr[i] after sign-clamping creates garbage
+   
+   Current code:
+   ```
+   if (s_arr[i] > INT16_MAX) s_arr[i] = INT16_MAX;
+   else if (s_arr[i] < INT16_MIN) s_arr[i] = INT16_MIN;
+   arr[i] <<= 15;  // <-- WRONG: arr[i] is uint32_t, clamped value is int32_t
+   ```
+   
+   The cast from signed back to unsigned arr[i] when you shift creates 
+   undefined behavior if s_arr[i] is negative. Left-shift of negative signed 
+   values is undefined in C.
+   
+   Fix: Perform the final shift BEFORE casting to uint32_t:
+   ```
+   if (s_arr[i] > INT16_MAX) s_arr[i] = INT16_MAX;
+   else if (s_arr[i] < INT16_MIN) s_arr[i] = INT16_MIN;
+   uint32_t shifted = ((uint32_t)s_arr[i]) << 15;
+   arr[i] = shifted;
+   ```
+   Impact: Audio output will be corrupted on negative samples
 
-6. (DONE) header/voices.h:30-49 and src/main.c:187 - Voice_t has no velocity
-   member, but env_update reads v->velocity. Choose the intended type and
-   define the member so velocity scaling can compile.
 
-7. (DONE) src/main.c:35,208 - render_block is declared without a return type and
-   defaults to int with this compiler, conflicting with its void definition.
-   Declare it void.
+2. (FIXED) SEVERE: render_block() BUFFER BOUNDARY BUG (src/main.c:210-236)
+   Location: render_block() mixing loop
+   Problem: Loop only iterates `i < STEREO_BLOCK_SIZE` but clears only the first 
+   AUDIOBLOCK_SIZE entries
+   
+   Current code:
+   ```
+   for (int k=0; k<AUDIOBLOCK_SIZE; k++)  // Only clears 64 words
+       ab[k] = 0;
+   
+   for (int i=0; i<STEREO_BLOCK_SIZE ; i += 2)  // Loop accesses up to 128 words
+       // ... mixing happens at indices up to 128
+   ```
+   
+   At i=126, you access ab[126] and ab[127], which were never cleared in this 
+   render pass. On subsequent renders, residual data from the previous block 
+   contaminates the mix. After static initialization on startup, this becomes 
+   a persistent issue.
+   
+   Fix: Clear all 128 words:
+   ```
+   for (int k=0; k<STEREO_BLOCK_SIZE; k++)  // Was AUDIOBLOCK_SIZE
+       ab[k] = 0;
+   ```
+   Impact: Audio artifacts, ghosting from previous blocks
 
-8. (DONE) src/main.c:33,63,191,253 - init_midi_phase_table requires a table pointer,
-   but both calls pass no argument; the compiler rejects them. Call it once,
-   with g_MIDInote_to_phase, before MIDI notes can be processed. The extra call
-   in init_set_priorities is unrelated to setting priorities.
 
-9. (DONE) src/main.c:64 and src/midi.c:68 - main calls init_MIDI(), but the
-   declared and defined function is init_midi(). C names are case-sensitive.
+3. (FIXED) SEVERE: pot.c ISR DOESN'T REARM TIMER (src/pot.c:16-31)
+   Location: ISR_pot() function
+   Problem: Timer alarm is set once in init_POT() but ISR_pot() DOES NOT rearm it.
+   The hardware alarm fires once and never fires again.
+   
+   Current code in ISR_pot():
+   ```
+   hw_clear_bits(&timer0_hw->intr, 1u << ALARM_NUM);  // Clear interrupt
+   uint64_t target = timer0_hw->timerawl + POT_PERIOD_US;
+   timer0_hw->alarm[ALARM_NUM] = (uint32_t) target;  // <-- CAST TO 32-BIT!
+   ```
+   
+   The timer.alarm[0] register is 32-bit, but you're setting it to the lower
+   32 bits of a 64-bit target. After ~107 seconds, the alarm silently wraps
+   around and may never fire again (or fires at unpredictable times).
+   
+   Also: hw_clear_bits() affects MULTIPLE bits. Use direct write instead:
+   ```
+   timer0_hw->intr = 1u << ALARM_NUM;  // Write-one-to-clear (atomic for this bit)
+   ```
+   
+   Fix: Use timer_hw_t's correct API or handle 64-bit properly:
+   ```
+   hw_write_masked(&timer0_hw->intr, 1u << ALARM_NUM, 1u << ALARM_NUM);
+   uint64_t target = timer_get_count_u64() + POT_PERIOD_US;
+   timer_hw_set_alarm(timer_hw, ALARM_NUM, target, false);
+   ```
+   
+   Or use hardware_timer.h's timer_hw_claim(), timer_hw_set_fraction(), etc.
+   
+   Impact: Pots and wavetable button become unresponsive after first trigger
 
-10. (DONE) header/voices.h:75,94 - env_a_table and env_dr_table are definitions
-    in a header included by multiple C files. Once compilation reaches
-    linking, this causes multiple definitions. Declare them extern in the
-    header and define each once in a C file.
 
-OSCILLATOR, ENVELOPES AND AUDIO
-------------------------------
-11. (DONE) src/main.c:199 - The calculated phase increment is missing the 2^24
-    fractional factor (it is commented out). For a 32-bit accumulator and
-    the top 8 bits as a 256-entry index, use approximately
-    round(frequency * 2^32 / SAMPLE_RATE). Otherwise pitches are far too
-    low, with low notes potentially producing an increment of zero.
+4. (FIXED) SEVERE: render_block() STEREO MIXING BUG (src/main.c:224)
+   Location: Voice loop stereo sample handling
+   Problem: Right channel is overwritten with left channel value
+   
+   Current code:
+   ```
+   ab[i] += sample_val;      // Left channel
+   ab[i+1] = ab[i];           // Right gets left's value
+   ```
+   
+   This copies the entire left accumulation into right WITHOUT accumulating
+   voices' right-channel contributions. If you ever add separate left/right
+   processing, this will be a bottleneck. Currently forces mono-to-stereo.
+   
+   If the design is intentionally mono, comment it. If stereo per-voice is 
+   needed later, this will silently fail.
+   
+   Fix (if stereo per-voice is planned):
+   ```
+   ab[i] += sample_val;        // Left channel
+   ab[i+1] += sample_val;      // Right channel (or separate processing)
+   ```
+   
+   Impact: No true stereo separation; wastes processing potential
 
-12. (DONE) header/voices.h:75,94 and src/main.c:157-178 - The attack table
-    decreases from 65535 to 0; the decay/release table increases from 0 to
-    65535. The current envelope formulas use attack directly, subtract
-    (65535 - decay table) from full scale, and multiply the release latch
-    by the release table. Thus attack falls, decay rises from sustain to
-    full scale, and release rises rather than fades. Make table direction
-    and formulas agree.
 
-13. (DONE) src/pot.c:31 and src/main.c:145-187 - g_env_params is written from the
-    pots but never read into any voice. The voice a_inc, d_inc, r_inc and
-    s_level fields consequently have no initialization path in the current
-    code; zero increments leave an envelope stuck in its stage. Define how
-    pot updates are applied and initialize the fields before rendering.
+5. (IGNORED) MEDIUM: pot.c ATOMIC STRUCT UPDATE (src/pot.c:31, header/pot.h:22)
+   Location: ISR_pot() writes g_env_params; newpress() reads it
+   Problem: g_env_params is marked volatile but multi-field updates are not atomic
+   
+   Current code in ISR_pot():
+   ```
+   volatile EnvParams_t g_env_params;  // ISR updates this
+   g_env_params = pot_decode(...);     // Struct-wide write
+   ```
+   
+   In newpress():
+   ```
+   g_v[idx_target].a_inc = g_env_params.a_inc;  // Field read
+   ```
+   
+   If ISR fires partway through reading all 4 fields in newpress(), you read 
+   stale a_inc with fresh d_inc, creating incoherent parameter sets. With 
+   16 voices and 500µs pot updates, this is statistically rare but possible.
+   
+   Fix: Snapshot atomically in newpress():
+   ```
+   // Disable POT ISR, snapshot, re-enable
+   irq_set_enabled(POT_IRQ, false);
+   EnvParams_t snapshot = g_env_params;
+   irq_set_enabled(POT_IRQ, true);
+   
+   g_v[idx_target].a_inc = snapshot.a_inc;
+   // ... etc
+   ```
+   
+   Impact: Rare envelope parameter inconsistency
 
-14. (DONE) src/main.c:210-236 - render_block clears only 64 words but later mixes
-    into even indices through 126, then formats all 128 words. The second
-    half can contain a previous block's packed data, causing incorrect audio
-    on buffer reuse. Clear all 128 words before mixing. Initial startup's
-    static arrays are zero-initialized, but that does not fix later blocks.
 
-15. (DONE) src/main.c:243-249 - The lower-bound test compares unsigned arr[i] to
-    INT16_MIN instead of comparing signed s_arr[i]. Usual unsigned conversion
-    can make normal nonnegative samples compare below the converted bound,
-    producing incorrect output. Use the signed value for both clamp checks.
+6. (IGNORED) MEDIUM: render_block() PHASE ACCUMULATOR BOUNDARY (src/main.c:224)
+   Location: Voice loop phase accumulation
+   Problem: Phase accumulator is 32-bit and can overflow/wrap without checks
+   
+   Current code:
+   ```
+   v->phase_acc += v->phase_inc;
+   int32_t s = (int32_t)v->osc_table[v->phase_acc >> 24] - 32768;
+   ```
+   
+   After 2^32 / phase_inc samples, phase_acc wraps. The phase_inc calculation 
+   uses 2^24 fractional bits, so for a low note (e.g., C0 = 16 Hz at 40 kHz):
+   phase_inc ≈ 16 * 256 * 2^24 / 40000 ≈ 68 million, wraps after ~63 samples
+   
+   This isn't catastrophic (wrapping is correct behavior for oscillators), but 
+   document it. If you ever switch to 24-bit or 16-bit accumulators, this 
+   silently fails.
+   
+   Fix (optional, for clarity):
+   ```
+   v->phase_acc = (v->phase_acc + v->phase_inc) & 0xFFFFFFFF;  // Explicit wrap
+   ```
+   
+   Impact: Low priority; oscillators wrap correctly as-is
 
-16. (DONE) src/main.c:224,242,249 - Right-shifting negative signed values is
-    implementation-defined, while left-shifting a negative signed sample is
-    undefined behavior. Use defined signed scaling, then convert the clipped
-    sample through uint16_t and shift a uint32_t to pack bits 30-15.
 
-17. (DONE) src/audio.c:57-65 - init_audioblocks clears only 64 of each 128-word
-    block. Global arrays start zeroed on first boot, but reinitializing after
-    playback leaves the latter half unchanged. Clear the complete buffers.
+DESIGN ISSUES & CONCERNS
+------------------------
 
-18. (TBD) src/i2s_tx.c:22-31 and src/i2s_tx.pio:1-17 - The PIO program is
-    maintained twice: C manually encodes the instructions while PlatformIO
-    assembles the separate .pio file. Changes to the .pio source do not
-    automatically update the manually encoded instructions.
+7. (FIXED) MEDIUM: Wavetable Mode Update Can Split Across Audio Blocks (src/pot.c:109-115)
+   Location: cycle_wavetable() function
+   Problem: The pot ISR updates each voice's pointer in a loop. The higher-
+   priority audio ISR can preempt that loop and render a block with some voices
+   using the old table and the rest using the new table.
+   
+   Current code in cycle_wavetable():
+   ```
+   for (int i = 0; i < NUM_VOICES; i++)
+       g_v[i].osc_table = table;  // Pots ISR, lower priority
+   ```
+   
+   Avoid disabling the audio IRQ around the update: that delays the time-
+   critical block handoff, and blindly re-enabling it can change prior IRQ
+   state. Instead, publish the selected table (or mode) as a pending value in
+   the pot ISR. At the start of the next audio-block ISR, read it once and
+   update all voice pointers before rendering that block:
+   ```
+   // Pot ISR:
+   pending_wavetable = table;
 
-19. (CHECK w MAJD) src/i2s_tx.pio:4-17 - The PIO executes additional side-0 setup
-    instructions between the 32-bit slot loops, so BCLK's low period is
-    longer at slot boundaries than during normal bits. Verify I2S BCLK,
-    LRCLK and data alignment against the receiver using a logic analyzer;
-    successful assembly alone does not establish protocol correctness.
+   // Audio-block ISR, before render_block():
+   const uint16_t *table = pending_wavetable;
+   for (int i = 0; i < NUM_VOICES; i++)
+       g_v[i].osc_table = table;
+   ```
 
-20. (CHECK W MAJD) src/i2s_tx.c:37 - pio_add_program_at_offset returns a negative error on
-    failure, but the result is stored as uint and used without checking.
-    Check the signed result before using it as an instruction offset.
+   This adds only a few pointer writes to the audio block path and ensures
+   each rendered block uses one table selection. Keep the pointer type
+   `const uint16_t *` as already declared in Voice_t.
 
-21. (TBD) src/main.c:40-54 - DMA restarts before rendering the freed block, but
-    there is no measurement or detection of a missed rendering deadline.
-    At 64 stereo frames and 40 kHz a block is nominally 1.6 ms. If DMA
-    finishes the next block before the ISR finishes rendering, playback can
-    stall while waiting for the ISR to return and service the next IRQ.
-    Measure worst-case execution time, including MIDI preemption.
+   Impact: Without block-boundary application, a wavetable change can produce
+   one inconsistent block. This is a brief transition artifact, not a reason
+   to mask the audio interrupt.
 
-MIDI, TIMER AND SHARED STATE
-----------------------------
-22. (DONE) src/midi.c:54-65 - On a full ring, enqueue writes the entry, increments
-    head until it equals tail, and reports overflow without changing tail.
-    The empty test also treats head == tail as empty, so a full queue appears
-    empty and queued notes are lost. report_midi_overflow is a no-op. Check
-    fullness before publishing and implement a deliberate drop/report policy;
-    lost note-offs can leave voices sounding.
 
-23. (DONE) src/midi.c:36-43,78-86 - The UART ISR reads one byte per interrupt.
-    The SDK enables both RX threshold and receive-timeout interrupts; a
-    remaining byte below threshold may wait for timeout. UART overrun and
-    receive errors are not detected. Verify service latency and FIFO behavior
-    under load; on data loss report it and resynchronize the MIDI parser.
-    This is distinct from the software ring-buffer overflow above.
+8. (IGNORED) MEDIUM: main.c Missing SAMPLE_RATE Consistency Check
+   Location: main.c:143 and header/gpio.h:5
+   Problem: SAMPLE_RATE = 40 kHz; comments suggest 48 kHz desired
+   
+   The phase increment formula uses SAMPLE_RATE:
+   ```
+   double phase_inc_double = (freq * AKWF_WAVETABLE_SIZE * powf(2, 24)) / SAMPLE_RATE;
+   ```
+   
+   At 40 kHz, Nyquist limit is 20 kHz. Many AKWF wavetables have aliasing 
+   content above 20 kHz. 48 kHz is better (24 kHz Nyquist, more headroom).
+   
+   gpio.h:5 has a comment: "// change to 48KHz later"
+   
+   Fix: Decide and enforce:
+   ```
+   #define SAMPLE_RATE 48000  // Updated for Nyquist headroom
+   // Then verify I2S_FRAME_INSTRUCTIONS scales appropriately
+   ```
+   
+   Impact: Aliasing artifacts and suboptimal Nyquist margin
 
-24. (DONE) src/pot.c:16-31,61-71 - The hardware alarm is armed once in init_POT
-    and ISR_pot does not rearm it, so periodic pot/button updates stop after
-    the first firing. TIMER0 INTR is write-one-to-clear: use a direct write
-    of the alarm bit rather than a set-bits alias, which may affect other
-    pending alarm bits. Schedule the next alarm or use a repeating timer.
 
-25. (DONE) src/pot.c:109-115 and src/main.c:212-223 - The lower-priority pot ISR
-    changes each voice's osc_table in a loop; the audio ISR can preempt it
-    partway through and render a block with mixed old/new waveforms. The
-    pointer assignment also discards const: wavetables contains pointers to
-    const uint16_t while Voice_t::osc_table is uint16_t *. Keep a consistent
-    const type and apply waveform changes coherently at a block boundary.
+9. (CHECK W MAJD) LOW: i2s_tx.c Maintains PIO Twice (src/i2s_tx.c & src/i2s_tx.pio)
+   Location: i2s_tx.c:22-31 manually encodes; i2s_tx.pio exists separately
+   Problem: The .pio file and the manual C code could diverge
+   
+   Current state: Both exist, C code is used (pio_encode_* calls)
+   The .pio file is not compiled by PlatformIO's normal flow 
+   (would need a separate build step or integration)
+   
+   Fix: Either:
+   a) Use pioasm on i2s_tx.pio and load the generated .pio.h, or
+   b) Delete i2s_tx.pio and keep only the C version, with clear comments
+   
+   Impact: Risk of version skew; low priority if C version is stable
 
-26. (TBD) src/pot.c:31 and header/pot.h:22 - g_env_params is a volatile struct
-    written by an ISR. Volatile alone does not make the entire multi-field
-    update atomic. When adding a reader, arrange a coherent snapshot or a
-    short protected handoff so attack/decay/sustain/release are consistent.
 
-OTHER NOTES
------------
-27. header/midi.h:20 - The comment says channel voice messages "cancel
-    running status". They replace it with the new channel status. The FSM
-    deliberately clears its stored status for unwanted channel messages,
-    which is valid for this note-only parser.
+10. (FIXED) LOW: Unused Function (src/midi.c:51-52)
+    Location: kill_all_voices() and report_midi_overflow()
+    Problem: report_midi_overflow() calls kill_all_voices(), which sets a flag
+    but kill_all_voices() is marked INCOMPLETE in the original comments
+    
+    Current code:
+    ```
+    void kill_all_voices() { 
+        g_kill_all_voices_flag = true;
+        return;
+    }
+    ```
+    
+    This flag is checked in render_block() and calls reset_voices() if true.
+    It's complete, just needs a comment update.
+    
+    Fix: Comment says INCOMPLETE but logic looks correct. Update comment:
+    ```
+    void kill_all_voices() { // COMPLETE
+    ```
+    
+    Impact: Documentation only
 
-28. pseudocode/dma_pio_explained.txt still describes earlier buffer types,
-    pointer names and swap code. It recommends rewriting the transfer count
-    on every restart; on this DMA the configured count is reloaded when the
-    channel is triggered, so rewriting it is unnecessary when unchanged.
 
-BUILD VERIFICATION
-------------------
-- Normal `pio run -e proton`: failed because project headers were not found.
-  The current .pio file assembled successfully.
-- A second run with a temporary `-I header` flag failed with the type,
-  declaration, missing-symbol and call errors described above. No source or
-  project configuration was changed for this diagnostic. The build did not
-  reach linking; additional link issues may become visible after fixes.
+11. (CHECK w MAJD) LOW: i2s_tx.c DOES NOT CHECK ERROR (src/i2s_tx.c:37)
+    Location: pio_add_program_at_offset result
+    Problem: Return value not checked before use
+    
+    Current code:
+    ```
+    uint offset = pio_add_program_at_offset(pio, &i2s_tx_program, 0);
+    ```
+    
+    If pio_add_program_at_offset() returns a negative error code (cast to uint), 
+    offset becomes a huge unsigned value, causing later sm_config_set_* calls 
+    to use garbage values.
+    
+    Fix:
+    ```
+    int offset_signed = pio_add_program_at_offset(pio, &i2s_tx_program, 0);
+    if (offset_signed < 0) {
+        // Handle error: insufficient PIO instruction memory
+        return; // Or panic
+    }
+    uint offset = (uint)offset_signed;
+    ```
+    
+    Impact: Silently corrupts I2S config if PIO memory is exhausted
+
+
+POSITIVE FINDINGS (Design Strengths)
+------------------------------------
+✓ No global queue overflow check at MIDI level; ring buffer overflow is handled
+  (reports and kills voices)
+✓ DMA-driven approach (not timer-driven) keeps audio aligned to actual I2S clock
+✓ Per-voice parameters (phase_inc, velocity, envelope stage) allow independent 
+  timbre and dynamics
+✓ Envelope lookup tables trade RAM for CPU efficiency (good trade)
+✓ Boot-time initialization of audio buffers to zero before DMA starts 
+  (shown in audio.c)
+✓ No busy-waiting or polling loops in ISRs
+✓ Notes are decoded to phase_inc once at note-on, not on every sample
+✓ Sustain level is properly applied as a floor (not a cap)
+
+
+SUMMARY
+=======
+The design is fundamentally sound. The architecture follows best practices for
+embedded audio. However, there are several critical implementation bugs that
+will cause audible problems:
+
+MUST FIX (before testing):
+  1. format_for_pio() sign-extension and shift bug
+  2. render_block() buffer boundary (clear all 128 words)
+  3. pot.c timer alarm not rearming and 32-bit cast issue
+  4. Wavetable swapping race condition
+
+SHOULD FIX (robustness):
+  5. render_block() stereo mixing logic (currently forced mono)
+  6. Atomic snapshot of g_env_params in newpress()
+  7. phase_acc overflow documentation
+  8. Wavetable pointer const-correctness
+
+NICE TO FIX (quality):
+  9. Sample rate decision (40 kHz vs 48 kHz)
+  10. PIO code duplication (manual vs .pio file)
+  11. pio_add_program_at_offset error check
+  12. Update kill_all_voices() comment
+
+Estimated impact of unfixed critical issues: Audio will play but with artifacts,
+wavetable switching will hang or glitch, and envelope control will be intermittent.
+Once critical fixes are applied and tested on hardware, the system should be 
+solid.

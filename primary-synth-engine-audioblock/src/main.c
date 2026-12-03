@@ -13,6 +13,9 @@
 #include "pot.h"
 #include "i2s_tx.h"
 
+//the maximum number of newpress/newrelease requests that can be handled in one ISR_audioblock run
+#define RQ_NEWNOTE_MAX 16
+#define RQ_FIFO_SIZE 64
 
 //Data structures list for VOICE ALLOCATION
 
@@ -25,6 +28,48 @@ uint32_t * g_block_I2S; //the block that is currently being processed by I2S/DMA
 uint32_t g_MIDInote_to_phase [128];
 
 Voice_t g_v [NUM_VOICES];
+
+//********************************************************* */
+//local fifo
+typedef struct {
+    bool status; //true == MIDI_NOTE_ON; false == MIDI_NOTE_OFF
+    MidiByte_t notenum;
+    MidiByte_t velocity;
+} NewRequest_t;
+
+typedef struct{
+  volatile NewRequest_t fifo[RQ_FIFO_SIZE];
+  volatile uint8_t head;
+  volatile uint8_t tail;
+} NewRequestRingBuffer_t;
+
+static NewRequestRingBuffer_t s_newRQ_rb;
+
+void init_newrequest_rb(NewRequestRingBuffer_t *rb) {
+    rb->head = 0;
+    rb->tail = 0;
+}
+
+static int eq_newrequest_rb (NewRequestRingBuffer_t *rb, NewRequest_t req) { //COMPLETE
+    //overwrites oldest byte in case of overflow
+    uint16_t next_head = (rb->head + 1) & (RQ_FIFO_SIZE-1); //equivalent to % RQ_FIFO_SIZE
+    if (next_head != rb->tail) {
+        rb->fifo[rb->head] = req;
+        rb->head = next_head;
+        return 0;
+    } else {
+        // Buffer is full: incoming byte is dropped
+        return 1;
+    }
+}
+
+static NewRequest_t dq_newrequest_rb (NewRequestRingBuffer_t *rb) {
+    NewRequest_t event = rb->fifo[rb->tail];
+    rb->tail++;
+    return event;
+}
+
+//********************************************************* */
 
 //*********************************************************
 //Function declarations
@@ -61,6 +106,7 @@ void ISR_audioblock (void) { //COMPLETE
 //************************************************************
 //main loop
 int main (void) {
+    init_newrequest_rb(&s_newRQ_rb);
     init_GPIO();
     init_set_priorities();
     init_midi_phase_table(g_MIDInote_to_phase);
@@ -146,9 +192,11 @@ void voice_allocation() { //COMPLETE
     MidiByte_t l_MIDIvelocity = l_midinote.velocity;
     //2. decodes phase increment
     if (l_MIDIstatus == MIDI_NOTE_ON)  
-        newpress (l_MIDInotenumber, l_MIDIvelocity);
+        eq_newrequest_rb (&s_newRQ_rb, (NewRequest_t){.status = true, .notenum = l_MIDInotenumber, .velocity=l_MIDIvelocity});
+        //newpress (l_MIDInotenumber, l_MIDIvelocity);
     else if (l_MIDIstatus == MIDI_NOTE_OFF)
-        newrelease (l_MIDInotenumber);
+        eq_newrequest_rb (&s_newRQ_rb, (NewRequest_t){.status = false, .notenum = l_MIDInotenumber, .velocity=l_MIDIvelocity});
+        //newrelease (l_MIDInotenumber);
     return;
 }
 
@@ -215,6 +263,28 @@ void init_midi_phase_table(uint32_t *table) { //complete
 //FX LIST FOR AUDIOBLOCK ISR
 
 void render_block (uint32_t * arg_block) { //COMPLETE; test w audio
+
+    if (g_cycle_wt_flag) {
+        //handle wavetable cycling
+        const uint16_t *table = wavetables[wtable_mode];
+        for (int i = 0; i < NUM_VOICES; i++) {
+            g_v[i].osc_table = table;
+        }
+    
+        g_cycle_wt_flag = false;
+    }
+
+    for (int i=0; i < RQ_NEWNOTE_MAX; i++) {
+        //handle newpress/newrelease requests
+        if (s_newRQ_rb.head == s_newRQ_rb.tail) //if fifo empty
+            break;
+        NewRequest_t rq = dq_newrequest_rb(&s_newRQ_rb);
+
+        if (rq.status)
+            newpress(rq.notenum, rq.velocity);
+        else
+            newrelease(rq.notenum);
+    }
     
     if (g_kill_all_voices_flag) {
         g_kill_all_voices_flag = false;
@@ -224,7 +294,7 @@ void render_block (uint32_t * arg_block) { //COMPLETE; test w audio
     //treat as signed during mixing to handle negative sums
     int32_t *ab = (int32_t *) arg_block;
     //1. clear block
-    for (int k=0; k<AUDIOBLOCK_SIZE; k++) 
+    for (int k=0; k < STEREO_BLOCK_SIZE; k++) 
         ab[k] = 0;
 
     //2. sum active voices
@@ -244,7 +314,7 @@ void render_block (uint32_t * arg_block) { //COMPLETE; test w audio
             ab[i] += sample_val;
 
             //duplicate into r channel
-            ab[i+1] = ab[i];    
+            ab[i+1] = sample_val;    
         } //if
     }//for
     format_for_pio (arg_block);
@@ -258,14 +328,13 @@ void format_for_pio(uint32_t * arr) { //COMPLETE
     for (int i=0; i<STEREO_BLOCK_SIZE; i++) { //
         s_arr[i] >>= 4; //shift down to make it fit
         //clamp out of bound values
-        if (s_arr[i] > INT16_MAX) 
-            s_arr[i] = INT16_MAX;
-        else if (s_arr[i] < INT16_MIN) 
-            s_arr[i] = INT16_MIN;
+        if (s_arr[i] > INT16_MAX) s_arr[i] = INT16_MAX;
+        else if (s_arr[i] < INT16_MIN) s_arr[i] = INT16_MIN;
+        uint32_t shifted = ((uint32_t)s_arr[i]) << 15;
         //format according to i2s_tx.pio: bit 31, 14-0 unused, bits 30-15 hold signed 16-bit sample
 
         //unsigned shifting
-        arr[i] <<= 15;
+        arr[i] = shifted;
     }
 } //format_for_pio
 

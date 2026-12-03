@@ -1,7 +1,9 @@
+#include "pico/stdlib.h"
 #include "hardware/adc.h"
 #include "hardware/gpio.h"
 #include "hardware/pio.h"
 #include "hardware/uart.h"
+#include "hardware/timer.h"
 
 #include "pot.h"
 #include "midi.h"
@@ -11,6 +13,7 @@
 
 //************************************************************* */
 volatile EnvParams_t g_env_params;
+volatile bool g_cycle_wt_flag = false;
 WavetableMode_t wtable_mode;
 uint8_t cycle_wtable_matrix;
 const uint16_t *const wavetables[WTABLE_MODE_COUNT] = {
@@ -35,11 +38,11 @@ const uint16_t *const wavetables[WTABLE_MODE_COUNT] = {
 //isr 
 void ISR_pot(void) { //COMPLETE
     //TIMER ISR ACK
-    hw_clear_bits(&timer0_hw->intr, 1u << ALARM_NUM);
-    //set delay
-    uint64_t target = timer0_hw->timerawl + POT_PERIOD_US;
-    //arm it
-    timer0_hw->alarm[ALARM_NUM] = (uint32_t) target;
+    timer0_hw->intr = 1u << ALARM_NUM;
+    //set delay & arm
+    uint64_t target = timer_time_us_64 (timer0_hw) + POT_PERIOD_US;
+    //timer_hw_set_alarm(timer_hw, ALARM_NUM, target, false);
+    timer_hardware_alarm_set_target (timer0_hw, ALARM_NUM, target);
 
     //handle button
     cycle_wavetable();
@@ -85,6 +88,7 @@ void init_GPIO(void) {
 }
 
 void init_POT() { //COMPLETE
+    g_cycle_wt_flag = false;
     pot_adc_init();
     //use timer0 alarm0
     hw_set_bits(&timer0_hw->inte, 1u << ALARM_NUM);
@@ -140,9 +144,14 @@ void cycle_wavetable() { //COMPLETE
     if (wtable_mode == WTABLE_MODE_COUNT) wtable_mode++;
     //assign wavetables depending on mode
     //envelope state does not affect wavetable selection
+
+    g_cycle_wt_flag = true;
+
+    /* moved to main.c/render_block
     const uint16_t *table = wavetables[wtable_mode];
     for (int i = 0; i < NUM_VOICES; i++)
         g_v[i].osc_table = table;
+    */
    return;
 }
 
