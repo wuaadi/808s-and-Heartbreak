@@ -13,6 +13,11 @@
 #include "pot.h"
 #include "i2s_tx.h"
 
+#ifdef SYNTH_TFT
+#include "waveform_capture.h"
+#include "waveform_tft.h"
+#endif
+
 //the maximum number of newpress/newrelease requests that can be handled in one ISR_audioblock run
 #define RQ_NEWNOTE_MAX 16
 #define RQ_FIFO_SIZE 64
@@ -101,6 +106,9 @@ void ISR_audioblock (void) { //COMPLETE
     );
     //generates 64-sample audio block on per-voice block basis
     render_block(g_block_CPU);
+#ifdef SYNTH_TFT
+    waveform_capture_block(g_block_CPU, AUDIOBLOCK_SIZE);
+#endif
 }
 
 //************************************************************
@@ -108,6 +116,9 @@ void ISR_audioblock (void) { //COMPLETE
 int main (void) {
     init_newrequest_rb(&s_newRQ_rb);
     init_GPIO();
+#ifdef SYNTH_TFT
+    waveform_tft_init();
+#endif
     init_set_priorities();
     init_midi_phase_table(g_MIDInote_to_phase);
     init_MIDI();
@@ -115,6 +126,9 @@ int main (void) {
     init_AUDIO();
     for (;;) {
         voice_allocation();
+#ifdef SYNTH_TFT
+        waveform_tft_step();
+#endif
     }
 } //main()
 

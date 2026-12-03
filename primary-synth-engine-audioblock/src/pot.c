@@ -62,6 +62,7 @@ void ISR_pot(void) { //COMPLETE
 //************************************************************* */
 //fx definitons
 void init_GPIO(void) {
+#ifndef SYNTH_TFT
     gpio_set_function(MCU0_LCD_SCK_PIN, GPIO_FUNC_SPI);
     gpio_set_function(MCU0_LCD_MOSI_PIN, GPIO_FUNC_SPI);
     gpio_set_function(MCU0_LCD_MISO_PIN, GPIO_FUNC_SPI);
@@ -72,6 +73,7 @@ void init_GPIO(void) {
     gpio_init(MCU0_LCD_RST_PIN);
     gpio_put(MCU0_LCD_RST_PIN, 1);
     gpio_set_dir(MCU0_LCD_RST_PIN, GPIO_OUT);
+#endif
 
     gpio_init(MCU0_WAVETABLE_BTN_PIN);
     gpio_set_dir(MCU0_WAVETABLE_BTN_PIN, GPIO_IN);
