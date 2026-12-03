@@ -34,6 +34,52 @@ uint32_t g_MIDInote_to_phase [128];
 
 Voice_t g_v [NUM_VOICES];
 
+static void apply_wavetable(WavetableMode_t mode)
+{
+    const uint16_t *table = wavetables[mode];
+    for (int i = 0; i < NUM_VOICES; i++) {
+        g_v[i].osc_table = table;
+    }
+}
+
+#ifdef TFT_WAVETABLE_CONSOLE
+static volatile WavetableMode_t applied_wavetable = PLAIN_SINE;
+static volatile bool wavetable_report_pending = true;
+
+static void service_wavetable_console(void)
+{
+    static const WavetableMode_t key_modes[] = {
+        PLAIN_SINE, PLAIN_TRI, PLAIN_SAW, PLAIN_SQU
+    };
+    static const char *const names[WTABLE_MODE_COUNT] = {
+        [PLAIN_SINE] = "sine", [PLAIN_TRI] = "triangle",
+        [PLAIN_SAW] = "sawtooth", [PLAIN_SQU] = "square",
+        [AKWF_BW_SIN] = "AKWF sine", [AKWF_BW_SAW] = "AKWF sawtooth",
+        [AKWF_BW_TRI] = "AKWF triangle", [AKWF_BW_SQU] = "AKWF square",
+        [AKWF_LINEAR] = "AKWF linear", [AKWF_PIANO] = "AKWF piano",
+        [AKWF_VIOLIN] = "AKWF violin", [AKWF_THEREMIN] = "AKWF theremin",
+        [AKWF_OBOE] = "AKWF oboe", [AKWF_OVERTONE] = "AKWF overtone",
+        [AKWF_HVOICE] = "AKWF human voice", [AKWF_EBASS] = "AKWF electric bass"
+    };
+
+    if (wavetable_report_pending) {
+        uint32_t interrupts = save_and_disable_interrupts();
+        WavetableMode_t mode = applied_wavetable;
+        wavetable_report_pending = false;
+        restore_interrupts(interrupts);
+        printf("Waveform: %s\n", names[mode]);
+    }
+
+    // Let the audio ISR consume the previous selection before taking another key.
+    if (!g_cycle_wt_flag) {
+        int key = getchar_timeout_us(0);
+        if (key >= '1' && key <= '4') {
+            request_wavetable(key_modes[key - '1']);
+        }
+    }
+}
+#endif
+
 //********************************************************* */
 //local fifo
 typedef struct {
@@ -70,7 +116,7 @@ static int eq_newrequest_rb (NewRequestRingBuffer_t *rb, NewRequest_t req) { //C
 
 static NewRequest_t dq_newrequest_rb (NewRequestRingBuffer_t *rb) {
     NewRequest_t event = rb->fifo[rb->tail];
-    rb->tail++;
+    rb->tail = (uint8_t)((rb->tail + 1u) & (RQ_FIFO_SIZE - 1u));
     return event;
 }
 
@@ -114,6 +160,10 @@ void ISR_audioblock (void) { //COMPLETE
 //************************************************************
 //main loop
 int main (void) {
+#ifdef TFT_WAVETABLE_CONSOLE
+    stdio_init_all();
+#endif
+    apply_wavetable(PLAIN_SINE);
     init_newrequest_rb(&s_newRQ_rb);
     init_GPIO();
 #ifdef SYNTH_TFT
@@ -126,6 +176,9 @@ int main (void) {
     init_AUDIO();
     for (;;) {
         voice_allocation();
+#ifdef TFT_WAVETABLE_CONSOLE
+        service_wavetable_console();
+#endif
 #ifdef SYNTH_TFT
         waveform_tft_step();
 #endif
@@ -279,12 +332,12 @@ void init_midi_phase_table(uint32_t *table) { //complete
 void render_block (uint32_t * arg_block) { //COMPLETE; test w audio
 
     if (g_cycle_wt_flag) {
-        //handle wavetable cycling
-        const uint16_t *table = wavetables[wtable_mode];
-        for (int i = 0; i < NUM_VOICES; i++) {
-            g_v[i].osc_table = table;
-        }
-    
+        WavetableMode_t mode = wtable_mode;
+        apply_wavetable(mode);
+#ifdef TFT_WAVETABLE_CONSOLE
+        applied_wavetable = mode;
+        wavetable_report_pending = true;
+#endif
         g_cycle_wt_flag = false;
     }
 

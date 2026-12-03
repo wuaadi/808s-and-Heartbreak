@@ -5,6 +5,8 @@
 #include "pico/stdlib.h"
 #include "lcd.h"
 
+enum { LIVE_DISPLAY_GAIN = 8 };
+
 static uint16_t next_row = DISPLAY_HEIGHT;
 static bool enabled;
 static bool boot_ramp = true;
@@ -62,8 +64,18 @@ void waveform_tft_step(void)
 
     const int16_t *samples = waveform_capture_ready();
     if (samples) {
-        display_draw_waveform(samples, WAVEFORM_SAMPLE_COUNT);
+        int16_t display_samples[WAVEFORM_SAMPLE_COUNT];
+        for (size_t i = 0; i < WAVEFORM_SAMPLE_COUNT; ++i) {
+            int32_t scaled = (int32_t)samples[i] * LIVE_DISPLAY_GAIN;
+            if (scaled > INT16_MAX) {
+                scaled = INT16_MAX;
+            } else if (scaled < INT16_MIN) {
+                scaled = INT16_MIN;
+            }
+            display_samples[i] = (int16_t)scaled;
+        }
         waveform_capture_release();
+        display_draw_waveform(display_samples, WAVEFORM_SAMPLE_COUNT);
         next_row = 0;
     } else {
         waveform_capture_request();

@@ -4,6 +4,7 @@
 #include "hardware/pio.h"
 #include "hardware/uart.h"
 #include "hardware/timer.h"
+#include "hardware/sync.h"
 
 #include "pot.h"
 #include "midi.h"
@@ -14,7 +15,7 @@
 //************************************************************* */
 volatile EnvParams_t g_env_params;
 volatile bool g_cycle_wt_flag = false;
-WavetableMode_t wtable_mode;
+volatile WavetableMode_t wtable_mode;
 uint8_t cycle_wtable_matrix;
 const uint16_t *const wavetables[WTABLE_MODE_COUNT] = {
     [PLAIN_SINE]    = PLAIN_sin,
@@ -138,22 +139,19 @@ bool debounce_wavetable() { //COMPLETE
     //return true if the matrix is a rising edge
     return ((cycle_wtable_matrix & 0xFF) == 0x0F);
 }
-void cycle_wavetable() { //COMPLETE
-    //increment through pointer array of wavetables, should wrap around at end
-    if (!debounce_wavetable())
-        return;
-    wtable_mode = (WavetableMode_t)((wtable_mode + 1) % WTABLE_MODE_COUNT);
-    if (wtable_mode == WTABLE_MODE_COUNT) wtable_mode++;
-    //assign wavetables depending on mode
-    //envelope state does not affect wavetable selection
-
+void request_wavetable(WavetableMode_t mode)
+{
+    // Publish the mode and its flag together before the audio ISR can run.
+    uint32_t interrupts = save_and_disable_interrupts();
+    wtable_mode = mode;
     g_cycle_wt_flag = true;
+    restore_interrupts(interrupts);
+}
 
-    /* moved to main.c/render_block
-    const uint16_t *table = wavetables[wtable_mode];
-    for (int i = 0; i < NUM_VOICES; i++)
-        g_v[i].osc_table = table;
-    */
-   return;
+void cycle_wavetable(void)
+{
+    if (debounce_wavetable()) {
+        request_wavetable((WavetableMode_t)((wtable_mode + 1) % WTABLE_MODE_COUNT));
+    }
 }
 
