@@ -4,6 +4,10 @@
 #include "pico/stdlib.h"
 #include "lcd.h"
 
+#ifdef TFT_MIDI_WAVEFORM_TEST
+#include "midi_waveform.h"
+#endif
+
 static void init_output(uint pin, bool level)
 {
     gpio_init(pin);
@@ -30,7 +34,9 @@ int main(void)
            (unsigned)lcddev.width, (unsigned)lcddev.height, spi_hz);
 
     if (lcddev.width == DISPLAY_WIDTH && lcddev.height == DISPLAY_HEIGHT) {
-#ifdef TFT_RAMP_TEST
+#if defined(TFT_MIDI_WAVEFORM_TEST)
+        midi_waveform_run();
+#elif defined(TFT_RAMP_TEST)
         int16_t samples[DISPLAY_WIDTH];
         for (int32_t x = 0; x < DISPLAY_WIDTH; x++) {
             samples[x] = INT16_MIN + x * UINT16_MAX / (DISPLAY_WIDTH - 1);

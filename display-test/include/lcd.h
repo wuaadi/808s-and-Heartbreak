@@ -80,6 +80,8 @@ void LCD_Setup(void);
 void LCD_Init(void (*reset)(int), void (*select)(int), void (*reg_select)(int));
 void LCD_Clear(u16 Color);
 void LCD_FlushFramebuffer(const uint8_t pixels[DISPLAY_HEIGHT][DISPLAY_WIDTH]);
+void LCD_FlushFramebufferWithService(
+    const uint8_t pixels[DISPLAY_HEIGHT][DISPLAY_WIDTH], void (*service)(void));
 void LCD_DrawPoint(u16 x,u16 y,u16 c);
 void LCD_DrawLine(u16 x1, u16 y1, u16 x2, u16 y2, u16 c);
 void LCD_DrawRectangle(u16 x1, u16 y1, u16 x2, u16 y2, u16 c);

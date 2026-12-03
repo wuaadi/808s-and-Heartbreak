@@ -325,6 +325,13 @@ void LCD_Clear(u16 Color)
 //===========================================================================
 void LCD_FlushFramebuffer(const uint8_t pixels[DISPLAY_HEIGHT][DISPLAY_WIDTH])
 {
+    LCD_FlushFramebufferWithService(pixels, NULL);
+}
+
+// The optional service runs between rows and must leave the TFT bus alone.
+void LCD_FlushFramebufferWithService(
+    const uint8_t pixels[DISPLAY_HEIGHT][DISPLAY_WIDTH], void (*service)(void))
+{
     if (lcddev.width != DISPLAY_WIDTH || lcddev.height != DISPLAY_HEIGHT) {
         return;
     }
@@ -342,6 +349,9 @@ void LCD_FlushFramebuffer(const uint8_t pixels[DISPLAY_HEIGHT][DISPLAY_WIDTH])
             row[x] = pixels[y][x] ? WHITE : BLACK;
         }
         spi_write16_blocking(LCD_SPI, row, DISPLAY_WIDTH);
+        if (service) {
+            service();
+        }
     }
 
     while (spi_is_busy(LCD_SPI)) {
