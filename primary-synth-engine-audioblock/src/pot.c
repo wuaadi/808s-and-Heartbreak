@@ -35,11 +35,19 @@ const uint16_t *const wavetables[WTABLE_MODE_COUNT] = {
 //isr 
 void ISR_pot(void) { //COMPLETE
     //TIMER ISR ACK
+    /*
     hw_clear_bits(&timer0_hw->intr, 1u << ALARM_NUM);
     //set delay
     uint64_t target = timer0_hw->timerawl + POT_PERIOD_US;
     //arm it
     timer0_hw->alarm[ALARM_NUM] = (uint32_t) target;
+    */
+    //TIMER ISR ACK
+    timer0_hw->intr = 1u << ALARM_NUM;
+    //set delay & arm
+    uint64_t target = timer_time_us_64 (timer0_hw) + POT_PERIOD_US;
+    //timer_hw_set_alarm(timer_hw, ALARM_NUM, target, false);
+    timer_hardware_alarm_set_target (timer0_hw, ALARM_NUM, target);
 
     //handle button
     cycle_wavetable();

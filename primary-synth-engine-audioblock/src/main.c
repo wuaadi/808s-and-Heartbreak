@@ -224,8 +224,8 @@ void render_block (uint32_t * arg_block) { //COMPLETE; test w audio
     //treat as signed during mixing to handle negative sums
     int32_t *ab = (int32_t *) arg_block;
     //1. clear block
-    for (int k=0; k<AUDIOBLOCK_SIZE; k++) 
-        ab[k] = 0;
+    for (int k=0; k<STEREO_BLOCK_SIZE; k++)  // Was AUDIOBLOCK_SIZE
+       ab[k] = 0;
 
     //2. sum active voices
     for (int j=0;  j< NUM_VOICES; j++) {
@@ -244,7 +244,7 @@ void render_block (uint32_t * arg_block) { //COMPLETE; test w audio
             ab[i] += sample_val;
 
             //duplicate into r channel
-            ab[i+1] = ab[i];    
+            ab[i+1] = sample_val;    
         } //if
     }//for
     format_for_pio (arg_block);
@@ -258,14 +258,11 @@ void format_for_pio(uint32_t * arr) { //COMPLETE
     for (int i=0; i<STEREO_BLOCK_SIZE; i++) { //
         s_arr[i] >>= 4; //shift down to make it fit
         //clamp out of bound values
-        if (s_arr[i] > INT16_MAX) 
-            s_arr[i] = INT16_MAX;
-        else if (s_arr[i] < INT16_MIN) 
-            s_arr[i] = INT16_MIN;
+        if (s_arr[i] > INT16_MAX) s_arr[i] = INT16_MAX;
+        else if (s_arr[i] < INT16_MIN) s_arr[i] = INT16_MIN;
+        uint32_t shifted = ((uint32_t)s_arr[i]) << 15;
+        arr[i] = shifted;
         //format according to i2s_tx.pio: bit 31, 14-0 unused, bits 30-15 hold signed 16-bit sample
-
-        //unsigned shifting
-        arr[i] <<= 15;
     }
 } //format_for_pio
 
