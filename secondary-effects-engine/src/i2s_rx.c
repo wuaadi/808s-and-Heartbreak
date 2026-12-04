@@ -7,13 +7,18 @@
 
 #include "audio_config.h"
 #include "i2s_rx.h"
+#ifdef POSTFX_TFT
+#include "hardware/irq.h"
+#include "i2s_sample_decode.h"
+#endif
 
 // PIO config
 
 #define I2S_PIO pio0
 #define I2S_SM 0
 
-// !!! confirm I2S format with Aadi
+// Primary 1b036ad sends MSB-first 32-bit slots, with the left slot at
+// LRCLK low. Skip slot bit 31, then sample signed bits 30:15.
 
 // PIO program instructions
 static uint16_t i2s_instructions[11];
@@ -34,7 +39,7 @@ void init_i2s_rx(void) {
     i2s_instructions[0] = pio_encode_wait_gpio(1, I2S_LRCLK_PIN);
     i2s_instructions[1] = pio_encode_wait_gpio(0, I2S_LRCLK_PIN);
 
-    // skip I2S one-bit offset
+    // skip slot bit 31 before shifting in bits 30:15
     i2s_instructions[2] = pio_encode_wait_gpio(1, I2S_BCLK_PIN);
     i2s_instructions[3] = pio_encode_wait_gpio(0, I2S_BCLK_PIN);
 
@@ -107,5 +112,29 @@ int16_t i2s_read_sample(void) {
     // call only when a sample is available
     uint32_t word = pio_sm_get(I2S_PIO, I2S_SM);
 
+#ifdef POSTFX_TFT
+    return i2s_decode_sample(word);
+#else
     return (int16_t)(word & 0xFFFF);
+#endif
 }
+
+#ifdef POSTFX_TFT
+void i2s_enable_sample_irq(void (*handler)(void))
+{
+    uint irq = pio_get_irq_num(I2S_PIO, 0);
+    irq_set_exclusive_handler(irq, handler);
+    irq_set_priority(irq, PICO_DEFAULT_IRQ_PRIORITY);
+    pio_set_irq0_source_enabled(I2S_PIO, pis_sm0_rx_fifo_not_empty, true);
+    irq_set_enabled(irq, true);
+}
+
+void i2s_resync(void)
+{
+    pio_sm_set_enabled(I2S_PIO, I2S_SM, false);
+    pio_sm_clear_fifos(I2S_PIO, I2S_SM);
+    pio_sm_restart(I2S_PIO, I2S_SM);
+    pio_sm_exec(I2S_PIO, I2S_SM, pio_encode_jmp(0)); // Program is loaded at 0.
+    pio_sm_set_enabled(I2S_PIO, I2S_SM, true);
+}
+#endif

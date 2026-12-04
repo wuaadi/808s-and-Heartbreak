@@ -11,4 +11,9 @@ bool i2s_sample_available(void);
 
 int16_t i2s_read_sample(void);
 
+#ifdef POSTFX_TFT
+void i2s_enable_sample_irq(void (*handler)(void));
+void i2s_resync(void);
+#endif
+
 #endif

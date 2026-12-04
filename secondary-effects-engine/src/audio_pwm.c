@@ -8,6 +8,10 @@
 #include "audio_config.h"
 #include "audio_pwm.h"
 #include "effects.h"
+#ifdef POSTFX_TFT
+#include "i2s_rx.h"
+#include "waveform_snapshot.h"
+#endif
 
 // global variables
 
@@ -47,18 +51,60 @@ void output_audio(int16_t sample) {
     pwm_set_chan_level(audio_slice, audio_channel, duty);
 }
 
-// audio sample interrupt
+#ifdef POSTFX_TFT
+enum { I2S_TIMEOUT_US = 1000 };
+
+// Both IRQs run on the same core at the same priority.
+static bool i2s_active;
+static uint32_t last_sample_us;
+
+static void emit_sample(int16_t sample)
+{
+    output_audio(sample);
+    waveform_snapshot_capture_sample(sample);
+}
+
+static void i2s_audio_irq_handler(void)
+{
+    if (!i2s_sample_available()) {
+        return;
+    }
+    int16_t input = i2s_read_sample();
+    last_sample_us = time_us_32();
+    i2s_active = true;
+#ifdef POSTFX_BYPASS_DELAY
+    emit_sample(input);
+#else
+    emit_sample(apply_delay(input));
+#endif
+}
+#endif
+
+// Local sample timer. In live mode it only handles missing input.
 
 void audio_irq_handler(void) {
     pwm_clear_irq(sample_slice);
 
-    // !!! replace generated audio with samples received
-    // through PIO/I2S (check with Aadi)
+#ifdef POSTFX_TFT
+    if (i2s_sample_available()) {
+        return; // Let the PIO IRQ service the pending frame.
+    }
+    if (i2s_active) {
+        if (time_us_32() - last_sample_us < I2S_TIMEOUT_US) {
+            return;
+        }
+        i2s_active = false;
+        i2s_resync();
+#ifndef POSTFX_BYPASS_DELAY
+        reset_delay_history();
+#endif
+    }
+    emit_sample(0);
+#else
     int16_t input = generate_test_sample();
-
     int16_t output = apply_delay(input);
-
     output_audio(output);
+#endif
 }
 
 // hardware init
@@ -103,6 +149,10 @@ void init_audio(void) {
         audio_irq_handler
     );
 
+#ifdef POSTFX_TFT
+    irq_set_priority(PWM_DEFAULT_IRQ_NUM(), PICO_DEFAULT_IRQ_PRIORITY);
+    i2s_enable_sample_irq(i2s_audio_irq_handler);
+#endif
     irq_set_enabled(PWM_DEFAULT_IRQ_NUM(), true);
 
     pwm_set_enabled(sample_slice, true);
