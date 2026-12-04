@@ -8,14 +8,6 @@
 
 #define SAMPLE_RATE 40000 //change to 48KHz later
 
-// ---- Top Side: LCD Display (SPI0) -----------------------------------
-#define MCU0_LCD_SPI            spi0
-#define MCU0_LCD_SCK_PIN        18  // SPI0 SCK
-#define MCU0_LCD_MOSI_PIN       19  // SPI0 TX
-#define MCU0_LCD_CS_PIN         17  // Chip Select
-#define MCU0_LCD_MISO_PIN       16  // SPI0 RX
-#define MCU0_LCD_RST_PIN        15  // Reset
-
 // ---- Bottom Side: Envelope Controls (ADC) ---------------------------
 #define MCU0_WAVETABLE_BTN_PIN  39  // Wavetable cycle button
 
@@ -38,7 +30,7 @@
 #define MCU0_I2S_LRCLK_PIN      30  // Frame clock
 #define MCU0_I2S_DOUT_PIN       31  // Data out
 
-// Initialize pins before starting the SPI, UART, and PIO peripherals.
+// Initialize pins before starting the UART and PIO peripherals.
 void init_GPIO(void);
 
 #endif

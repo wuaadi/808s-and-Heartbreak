@@ -45,7 +45,6 @@ uint8_t pot_to_increment(uint16_t reading);
 EnvParams_t pot_decode(uint16_t a, uint16_t d, uint16_t s, uint16_t r);
 void pot_adc_init(void);
 bool debounce_wavetable();
-void request_wavetable(WavetableMode_t mode);
 void cycle_wavetable();
 
 

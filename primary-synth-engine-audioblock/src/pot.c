@@ -63,19 +63,6 @@ void ISR_pot(void) { //COMPLETE
 //************************************************************* */
 //fx definitons
 void init_GPIO(void) {
-#ifndef SYNTH_TFT
-    gpio_set_function(MCU0_LCD_SCK_PIN, GPIO_FUNC_SPI);
-    gpio_set_function(MCU0_LCD_MOSI_PIN, GPIO_FUNC_SPI);
-    gpio_set_function(MCU0_LCD_MISO_PIN, GPIO_FUNC_SPI);
-
-    gpio_init(MCU0_LCD_CS_PIN);
-    gpio_put(MCU0_LCD_CS_PIN, 1);
-    gpio_set_dir(MCU0_LCD_CS_PIN, GPIO_OUT);
-    gpio_init(MCU0_LCD_RST_PIN);
-    gpio_put(MCU0_LCD_RST_PIN, 1);
-    gpio_set_dir(MCU0_LCD_RST_PIN, GPIO_OUT);
-#endif
-
     gpio_init(MCU0_WAVETABLE_BTN_PIN);
     gpio_set_dir(MCU0_WAVETABLE_BTN_PIN, GPIO_IN);
     gpio_pull_down(MCU0_WAVETABLE_BTN_PIN);
@@ -139,7 +126,7 @@ bool debounce_wavetable() { //COMPLETE
     //return true if the matrix is a rising edge
     return ((cycle_wtable_matrix & 0xFF) == 0x0F);
 }
-void request_wavetable(WavetableMode_t mode)
+static void request_wavetable(WavetableMode_t mode)
 {
     // Publish the mode and its flag together before the audio ISR can run.
     uint32_t interrupts = save_and_disable_interrupts();

@@ -1,11 +1,9 @@
-#include <stdio.h>
 #include <string.h>
 #include "pico/stdlib.h"
 #include "hardware/timer.h"
 #include "hardware/irq.h"
 #include "hardware/dma.h"
 #include "hardware/adc.h"
-#include "hardware/sync.h"
 
 #include "voices.h"
 #include "midi.h"
@@ -13,9 +11,12 @@
 #include "pot.h"
 #include "i2s_tx.h"
 
-#ifdef SYNTH_TFT
-#include "waveform_capture.h"
-#include "waveform_tft.h"
+#ifdef TFT_DMA_TEST
+#include "tft_dma_test.h"
+#endif
+#ifdef TFT_WAVEFORM_TEST
+#include "waveform_snapshot.h"
+_Static_assert(AUDIOBLOCK_SIZE == WAVEFORM_BLOCK_FRAMES, "Waveform snapshot block size must match audio");
 #endif
 
 //the maximum number of newpress/newrelease requests that can be handled in one ISR_audioblock run
@@ -41,44 +42,6 @@ static void apply_wavetable(WavetableMode_t mode)
         g_v[i].osc_table = table;
     }
 }
-
-#ifdef TFT_WAVETABLE_CONSOLE
-static volatile WavetableMode_t applied_wavetable = PLAIN_SINE;
-static volatile bool wavetable_report_pending = true;
-
-static void service_wavetable_console(void)
-{
-    static const WavetableMode_t key_modes[] = {
-        PLAIN_SINE, PLAIN_TRI, PLAIN_SAW, PLAIN_SQU
-    };
-    static const char *const names[WTABLE_MODE_COUNT] = {
-        [PLAIN_SINE] = "sine", [PLAIN_TRI] = "triangle",
-        [PLAIN_SAW] = "sawtooth", [PLAIN_SQU] = "square",
-        [AKWF_BW_SIN] = "AKWF sine", [AKWF_BW_SAW] = "AKWF sawtooth",
-        [AKWF_BW_TRI] = "AKWF triangle", [AKWF_BW_SQU] = "AKWF square",
-        [AKWF_LINEAR] = "AKWF linear", [AKWF_PIANO] = "AKWF piano",
-        [AKWF_VIOLIN] = "AKWF violin", [AKWF_THEREMIN] = "AKWF theremin",
-        [AKWF_OBOE] = "AKWF oboe", [AKWF_OVERTONE] = "AKWF overtone",
-        [AKWF_HVOICE] = "AKWF human voice", [AKWF_EBASS] = "AKWF electric bass"
-    };
-
-    if (wavetable_report_pending) {
-        uint32_t interrupts = save_and_disable_interrupts();
-        WavetableMode_t mode = applied_wavetable;
-        wavetable_report_pending = false;
-        restore_interrupts(interrupts);
-        printf("Waveform: %s\n", names[mode]);
-    }
-
-    // Let the audio ISR consume the previous selection before taking another key.
-    if (!g_cycle_wt_flag) {
-        int key = getchar_timeout_us(0);
-        if (key >= '1' && key <= '4') {
-            request_wavetable(key_modes[key - '1']);
-        }
-    }
-}
-#endif
 
 //********************************************************* */
 //local fifo
@@ -152,35 +115,29 @@ void ISR_audioblock (void) { //COMPLETE
     );
     //generates 64-sample audio block on per-voice block basis
     render_block(g_block_CPU);
-#ifdef SYNTH_TFT
-    waveform_capture_block(g_block_CPU, AUDIOBLOCK_SIZE);
+#ifdef TFT_WAVEFORM_TEST
+    waveform_snapshot_capture_block(g_block_CPU);
 #endif
 }
 
 //************************************************************
 //main loop
 int main (void) {
-#ifdef TFT_WAVETABLE_CONSOLE
-    stdio_init_all();
-#endif
     apply_wavetable(PLAIN_SINE);
     init_newrequest_rb(&s_newRQ_rb);
     init_GPIO();
-#ifdef SYNTH_TFT
-    waveform_tft_init();
-#endif
     init_set_priorities();
     init_midi_phase_table(g_MIDInote_to_phase);
+#ifdef TFT_DMA_TEST
+    tft_dma_test_init();
+#endif
     init_MIDI();
     init_POT();
     init_AUDIO();
     for (;;) {
         voice_allocation();
-#ifdef TFT_WAVETABLE_CONSOLE
-        service_wavetable_console();
-#endif
-#ifdef SYNTH_TFT
-        waveform_tft_step();
+#ifdef TFT_DMA_TEST
+        tft_dma_test_step();
 #endif
     }
 } //main()
@@ -227,10 +184,17 @@ void newpress (uint8_t notenum, uint8_t velocity) { //complete
         g_v[idx_target].age = 0;
         g_v[idx_target].env_state = ENV_STATE_ATTACK;
         //envelope params
+#ifdef TFT_WAVEFORM_TEST
+        g_v[idx_target].a_inc = 32;
+        g_v[idx_target].d_inc = 8;
+        g_v[idx_target].s_level = 49152;
+        g_v[idx_target].r_inc = 4;
+#else
         g_v[idx_target].a_inc = g_env_params.a_inc;
         g_v[idx_target].d_inc = g_env_params.d_inc;
         g_v[idx_target].s_level = g_env_params.s_level;
         g_v[idx_target].r_inc = g_env_params.r_inc;
+#endif
 
     }
 } //newpress
@@ -334,10 +298,6 @@ void render_block (uint32_t * arg_block) { //COMPLETE; test w audio
     if (g_cycle_wt_flag) {
         WavetableMode_t mode = wtable_mode;
         apply_wavetable(mode);
-#ifdef TFT_WAVETABLE_CONSOLE
-        applied_wavetable = mode;
-        wavetable_report_pending = true;
-#endif
         g_cycle_wt_flag = false;
     }
 
